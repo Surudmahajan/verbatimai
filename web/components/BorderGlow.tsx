@@ -44,6 +44,22 @@ export default function BorderGlow({
   style,
 }: BorderGlowProps) {
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const pointerRaf = useRef<number>(0);
+  const reducedMotion = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotion.current = mq.matches;
+    const onChange = () => {
+      reducedMotion.current = mq.matches;
+    };
+    mq.addEventListener("change", onChange);
+    return () => {
+      mq.removeEventListener("change", onChange);
+      if (pointerRaf.current) cancelAnimationFrame(pointerRaf.current);
+    };
+  }, []);
 
   useEffect(() => {
     const el = boxRef.current;
@@ -68,28 +84,33 @@ export default function BorderGlow({
   }, [animated, glowIntensity]);
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    const el = boxRef.current;
-    if (!el) return;
-    if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (reducedMotion.current || e.pointerType === "touch" || pointerRaf.current) return;
+    const cx = e.clientX;
+    const cy = e.clientY;
+    pointerRaf.current = requestAnimationFrame(() => {
+      pointerRaf.current = 0;
+      const el = boxRef.current;
+      if (!el) return;
 
-    const rect = el.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const w = Math.max(1, rect.width);
-    const h = Math.max(1, rect.height);
+      const rect = el.getBoundingClientRect();
+      const x = cx - rect.left;
+      const y = cy - rect.top;
+      const w = Math.max(1, rect.width);
+      const h = Math.max(1, rect.height);
 
-    const px = Math.max(0, Math.min(100, (x / w) * 100));
-    const py = Math.max(0, Math.min(100, (y / h) * 100));
-    const angle = (Math.atan2(y - h / 2, x - w / 2) * 180) / Math.PI + 90;
+      const px = Math.max(0, Math.min(100, (x / w) * 100));
+      const py = Math.max(0, Math.min(100, (y / h) * 100));
+      const angle = (Math.atan2(y - h / 2, x - w / 2) * 180) / Math.PI + 90;
 
-    const distEdge = Math.min(x, w - x, y, h - y);
-    const zone = Math.max(18, edgeSensitivity * 2.4);
-    const proximity = Math.max(0.28, Math.min(1, 1 - distEdge / zone));
+      const distEdge = Math.min(x, w - x, y, h - y);
+      const zone = Math.max(18, edgeSensitivity * 2.4);
+      const proximity = Math.max(0.28, Math.min(1, 1 - distEdge / zone));
 
-    el.style.setProperty("--pointer-x", `${px.toFixed(1)}%`);
-    el.style.setProperty("--pointer-y", `${py.toFixed(1)}%`);
-    el.style.setProperty("--cursor-angle", `${angle.toFixed(1)}deg`);
-    el.style.setProperty("--edge-proximity", (proximity * glowIntensity).toFixed(3));
+      el.style.setProperty("--pointer-x", `${px.toFixed(1)}%`);
+      el.style.setProperty("--pointer-y", `${py.toFixed(1)}%`);
+      el.style.setProperty("--cursor-angle", `${angle.toFixed(1)}deg`);
+      el.style.setProperty("--edge-proximity", (proximity * glowIntensity).toFixed(3));
+    });
   };
 
   const onPointerLeave = () => {

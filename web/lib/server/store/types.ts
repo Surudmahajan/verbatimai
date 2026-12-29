@@ -91,6 +91,13 @@ export interface ClaimBundle {
   source: SourceRow | null;
 }
 
+export interface StoreHealth {
+  ok: boolean;
+  storage: "memory" | "postgres";
+  latency_ms: number;
+  error?: string;
+}
+
 export interface SessionPatch {
   status?: string;
   source_type?: string;
@@ -117,7 +124,7 @@ export interface Store {
   getSources(claimId: string): Promise<Record<string, Source>>;
   saveVerdict(claimId: string, judgment: Judgment, result: GateResult, opts: { cached: boolean; latency_ms: number }): Promise<void>;
   cachePut(normText: string, claimId: string): Promise<void>;
-  cacheEntries(): Promise<[string, string][]>;
+  cacheEntries(limit?: number): Promise<[string, string][]>;
   getJudgmentAndResult(claimId: string): Promise<[Judgment, GateResult] | null>;
 
   claimBundle(claimId: string): Promise<ClaimBundle | null>;
@@ -133,6 +140,9 @@ export interface Store {
 
   /** Atomically increment a fixed-window rate-limit counter. Returns the new count and window reset epoch ms. */
   hitRateLimit(key: string, windowMs: number, nowMs?: number): Promise<{ count: number; resetAt: number }>;
+
+  /** Verify backing store health and connectivity. */
+  ping(): Promise<StoreHealth>;
 }
 
 export const nowIso = () => new Date().toISOString().replace("Z", "+00:00");

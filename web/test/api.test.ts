@@ -164,3 +164,44 @@ test("live sessions enforce per-session chunk cap", async () => {
   expect(r3.status).toBe(429);
   expect(((await r3.json()) as { detail: string }).detail).toContain("Live session limit reached");
 });
+
+test("live text segments check claims in real time without server STT keys", async () => {
+  (globalThis as { __verbatimSkipKeyCheck?: boolean }).__verbatimSkipKeyCheck = false;
+  process.env.OPENROUTER_API_KEY = "k";
+  process.env.TAVILY_API_KEY = "k";
+  process.env.STT_BASE_URL = "";
+  process.env.STT_API_KEY = "";
+
+  const sid = await client.newSession("Live Browser Speech");
+  expect((await client.liveSegment(sid, { text: "bad", offset_s: 0 })).status).toBe(422);
+  expect((await client.liveSegment(sid, { text: "Mars has two moons.", offset_s: -1 })).status).toBe(422);
+
+  expect((await client.liveSegment(sid, { text: "Mars has two moons, as we all know.", offset_s: 0 })).status).toBe(202);
+  expect((await client.liveSegment(sid, { text: "Asha: Phobos is larger than Deimos.", offset_s: 6 })).status).toBe(202);
+  expect((await client.finish(sid)).status).toBe(202);
+
+  const body = await client.waitDone(sid);
+  expect([body.status, body.source_type]).toEqual(["done", "live"]);
+  expect((body.segments as { start_s: number }[]).map((s) => s.start_s)).toEqual([0, 6]);
+  expect((body.claims as { verdict: { final_verdict: string } | null }[]).every((c) => c.verdict?.final_verdict === "SUPPORTED")).toBe(true);
+  expect((await client.liveSegment(sid, { text: "More claims after finish", offset_s: 12 })).status).toBe(409);
+});
+
+test("health reports storage mode and flags unreachable databases", async () => {
+  const okRes = await client.health();
+  expect(okRes.status).toBe(200);
+  const okBody = (await okRes.json()) as { status: string; storage: string; database: string };
+  expect(okBody).toMatchObject({ status: "ok", storage: "memory", database: "in-memory" });
+
+  client.deps.store.ping = async () => ({
+    ok: false,
+    storage: "postgres",
+    latency_ms: 4,
+    error: "connection refused",
+  });
+  const badRes = await client.health();
+  expect(badRes.status).toBe(503);
+  const badBody = (await badRes.json()) as Record<string, unknown>;
+  expect(badBody).toMatchObject({ status: "error", storage: "postgres", database: "unreachable", db_latency_ms: 4 });
+  expect(badBody.error).toBeUndefined();
+});

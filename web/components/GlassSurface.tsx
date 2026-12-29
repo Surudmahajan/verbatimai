@@ -73,20 +73,10 @@ export default function GlassSurface({
   const feImageRef = useRef<SVGFEImageElement | null>(null);
   const [svgSupported, setSvgSupported] = useState(false);
 
+  // Skip heavy 3-channel SVG feDisplacementMap filters on Chromium for smooth 60fps scrolling;
+  // pure CSS backdrop-blur + saturate preserves the frosted Arctic Sage glass appearance.
   useEffect(() => {
-    if (renderer === "css") {
-      setSvgSupported(false);
-      return;
-    }
-    if (typeof window === "undefined") return;
-    const isReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (isReduced || !refraction) {
-      setSvgSupported(false);
-      return;
-    }
-    // Check Chromium-style SVG URL backdrop-filter support
-    const isChromium = /Chrome|Chromium|Edg/.test(navigator.userAgent) && !/Firefox/.test(navigator.userAgent);
-    setSvgSupported(renderer === "svg" || isChromium);
+    setSvgSupported(false);
   }, [refraction, renderer]);
 
   const generateDisplacementUri = useCallback(() => {
@@ -170,64 +160,6 @@ export default function GlassSurface({
       style={sizeStyle}
       className={`relative inline-flex items-center justify-center overflow-hidden ${className}`}
     >
-      {/* Inline SVG Chromatic Glass Refraction Filter */}
-      <svg className="pointer-events-none absolute size-0 overflow-hidden" aria-hidden>
-        <defs>
-          <filter id={filterId} colorInterpolationFilters="sRGB" x="0%" y="0%" width="100%" height="100%">
-            <feImage ref={feImageRef} x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map" />
-
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="map"
-              scale={distortionScale + redOffset}
-              xChannelSelector={xChannel}
-              yChannelSelector={yChannel}
-              result="dispRed"
-            />
-            <feColorMatrix
-              in="dispRed"
-              type="matrix"
-              values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
-              result="red"
-            />
-
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="map"
-              scale={distortionScale + greenOffset}
-              xChannelSelector={xChannel}
-              yChannelSelector={yChannel}
-              result="dispGreen"
-            />
-            <feColorMatrix
-              in="dispGreen"
-              type="matrix"
-              values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
-              result="green"
-            />
-
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="map"
-              scale={distortionScale + blueOffset}
-              xChannelSelector={xChannel}
-              yChannelSelector={yChannel}
-              result="dispBlue"
-            />
-            <feColorMatrix
-              in="dispBlue"
-              type="matrix"
-              values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
-              result="blue"
-            />
-
-            <feBlend in="red" in2="green" mode="screen" result="rg" />
-            <feBlend in="rg" in2="blue" mode="screen" result="output" />
-            <feGaussianBlur in="output" stdDeviation={displace} />
-          </filter>
-        </defs>
-      </svg>
-
       {/* Subtle Frost Specular Rim */}
       <span
         aria-hidden

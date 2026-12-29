@@ -3,7 +3,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, test, vi } from "vitest";
 import { gate } from "@/lib/server/gate";
 import { MemoryStore } from "@/lib/server/store/memory";
-import { PostgresStore } from "@/lib/server/store/postgres";
+import { PostgresStore, isNeonUrl } from "@/lib/server/store/postgres";
 import type { Store } from "@/lib/server/store/types";
 import { claimView, sessionView } from "@/lib/server/store/views";
 import { jud, src } from "./helpers";
@@ -91,6 +91,16 @@ describe.each([["memory", async () => new MemoryStore() as Store], ["postgres", 
     expect(await db.hitRateLimit("rl:test:1.2.3.4", 60_000, 5000)).toEqual({ count: 2, resetAt: 61_000 });
     expect(await db.hitRateLimit("rl:test:1.2.3.4", 60_000, 61_000)).toEqual({ count: 1, resetAt: 121_000 });
   });
+
+  test("ping and bounded cache entries work", async () => {
+    const db = await make();
+    const health = await db.ping();
+    expect(health.ok).toBe(true);
+    expect(["memory", "postgres"]).toContain(health.storage);
+    await db.cachePut("first", "c1");
+    await db.cachePut("second", "c2");
+    expect(await db.cacheEntries(1)).toEqual([["second", "c2"]]);
+  });
 });
 
 test("Postgres: many first requests at once on a new database all succeed", async () => {
@@ -99,4 +109,19 @@ test("Postgres: many first requests at once on a new database all succeed", asyn
   const stores = Array.from({ length: 5 }, () => new PostgresStore(query));
   const ids = await Promise.all(stores.map((s, i) => s.createSession(`s${i}`)));
   expect((await stores[0].listSessions()).map((s) => s.id).sort()).toEqual([...ids].sort());
+});
+
+test("Postgres: URL detection separates Neon serverless from standard TCP Postgres and ping reports failures", async () => {
+  expect(isNeonUrl("postgres://u:p@ep-cool-rain-123.us-east-2.aws.neon.tech/neondb?sslmode=require")).toBe(true);
+  expect(isNeonUrl("postgresql://user:pass@dpg-xyz.oregon-postgres.render.com:5432/verbatim")).toBe(false);
+  expect(isNeonUrl("postgresql://postgres:postgres@localhost:5432/verbatim")).toBe(false);
+  expect(isNeonUrl("not-a-url")).toBe(false);
+
+  const broken = new PostgresStore(async () => {
+    throw new Error("connection refused");
+  });
+  const res = await broken.ping();
+  expect(res.ok).toBe(false);
+  expect(res.storage).toBe("postgres");
+  expect(res.error).toContain("connection refused");
 });

@@ -1,11 +1,12 @@
-/** Postgres store (Neon serverless driver over HTTP). Used on Vercel, where there is no lasting disk. */
+/** Postgres store: Neon serverless HTTP on Vercel, or pooled node-postgres (`pg`) for Render/Railway/Docker. */
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
+import { Pool } from "pg";
 import type { Corroboration, GateResult, Judgment, Source } from "../models";
 import { fromVerdictRow, sortSources, verdictRow } from "./common";
 import {
   newId, nowIso,
   type ClaimBundle, type ClaimRow, type Meta, type SegmentRow, type SessionPatch, type SessionRow,
-  type SessionSummaryRow, type SourceRow, type Store, type StoredEvent, type VerdictRow,
+  type SessionSummaryRow, type SourceRow, type Store, type StoreHealth, type StoredEvent, type VerdictRow,
 } from "./types";
 
 // One statement, run under an advisory lock: when several cold starts hit a new database at once, plain
@@ -32,9 +33,12 @@ const SCHEMA = `DO $$ BEGIN
     session_id TEXT, seq INT, type TEXT, claim_id TEXT, data JSONB, PRIMARY KEY (session_id, seq));
   CREATE TABLE IF NOT EXISTS rate_limits (
     key TEXT PRIMARY KEY, count INT NOT NULL, reset_at BIGINT NOT NULL);
+  CREATE INDEX IF NOT EXISTS ix_sessions_created ON sessions(created_at DESC, n DESC);
   CREATE INDEX IF NOT EXISTS ix_segments_session ON segments(session_id, idx);
   CREATE INDEX IF NOT EXISTS ix_claims_session ON claims(session_id, created_at);
+  CREATE INDEX IF NOT EXISTS ix_claims_session_order ON claims(session_id, created_at, n);
   CREATE INDEX IF NOT EXISTS ix_sources_claim ON sources(claim_id);
+  CREATE INDEX IF NOT EXISTS ix_rate_limits_reset ON rate_limits(reset_at);
 END $$`;
 
 const POLL_MS = 400;
@@ -48,18 +52,59 @@ export type Row = Record<string, unknown>;
 /** Runs one SQL statement with $1.. parameters and returns its rows. */
 export type QueryFn = (text: string, params: unknown[]) => Promise<Row[]>;
 
+export function isNeonUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host.endsWith(".neon.tech");
+  } catch {
+    return false;
+  }
+}
+
+function poolSslOption(url: string): boolean | { rejectUnauthorized: boolean } | undefined {
+  try {
+    const u = new URL(url);
+    const mode = u.searchParams.get("sslmode")?.toLowerCase();
+    if (mode === "disable") return undefined;
+    if (mode === "require" || mode === "prefer" || mode === "verify-ca" || mode === "verify-full") {
+      return { rejectUnauthorized: mode === "verify-full" };
+    }
+    const host = u.hostname.toLowerCase();
+    const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "db" || host === "postgres";
+    return isLocal ? undefined : { rejectUnauthorized: false };
+  } catch {
+    return undefined;
+  }
+}
+
 export function neonQuery(url: string): QueryFn {
   const sql: NeonQueryFunction<false, false> = neon(url);
   return async (text, params) => (await sql.query(text, params)) as Row[];
 }
 
+export function pgQuery(url: string): QueryFn {
+  const pool = new Pool({
+    connectionString: url,
+    max: 10,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+    ssl: poolSslOption(url),
+  });
+  return async (text, params) => (await pool.query<Row>(text, params)).rows;
+}
+
+export function createQueryFn(url: string): QueryFn {
+  return isNeonUrl(url) ? neonQuery(url) : pgQuery(url);
+}
+
 export class PostgresStore implements Store {
   private run: QueryFn;
   private ready: Promise<void> | null = null;
+  private rateLimitHits = 0;
 
-  /** A database URL (Neon), or any query function (tests use an in-process Postgres). */
+  /** A database URL (Neon HTTP or standard Postgres TCP), or any query function (tests use PGlite). */
   constructor(urlOrQuery: string | QueryFn) {
-    this.run = typeof urlOrQuery === "string" ? neonQuery(urlOrQuery) : urlOrQuery;
+    this.run = typeof urlOrQuery === "string" ? createQueryFn(urlOrQuery) : urlOrQuery;
   }
 
   private async q(text: string, params: unknown[] = []): Promise<Row[]> {
@@ -181,8 +226,12 @@ export class PostgresStore implements Store {
       ON CONFLICT (norm_text) DO UPDATE SET claim_id=EXCLUDED.claim_id, created_at=EXCLUDED.created_at`, [normText, claimId, nowIso()]);
   }
 
-  async cacheEntries(): Promise<[string, string][]> {
-    const rows = await this.q("SELECT norm_text, claim_id FROM claim_cache ORDER BY n");
+  async cacheEntries(limit = 2000): Promise<[string, string][]> {
+    const cap = limit > 0 ? limit : 2000;
+    const rows = await this.q(
+      "SELECT norm_text, claim_id FROM (SELECT norm_text, claim_id, n FROM claim_cache ORDER BY n DESC LIMIT $1) sub ORDER BY n",
+      [cap],
+    );
     return rows.map((r) => [String(r.norm_text), String(r.claim_id)]);
   }
 
@@ -252,6 +301,24 @@ export class PostgresStore implements Store {
        RETURNING count, reset_at`,
       [key, nextReset, nowMs],
     );
+    if (++this.rateLimitHits % 50 === 0) {
+      void this.q("DELETE FROM rate_limits WHERE reset_at <= $1", [nowMs]).catch(() => undefined);
+    }
     return { count: Number(rows[0].count), resetAt: Number(rows[0].reset_at) };
+  }
+
+  async ping(): Promise<StoreHealth> {
+    const t0 = performance.now();
+    try {
+      await this.q("SELECT 1");
+      return { ok: true, storage: "postgres", latency_ms: Math.round(performance.now() - t0) };
+    } catch (exc) {
+      return {
+        ok: false,
+        storage: "postgres",
+        latency_ms: Math.round(performance.now() - t0),
+        error: exc instanceof Error ? exc.message : String(exc),
+      };
+    }
   }
 }

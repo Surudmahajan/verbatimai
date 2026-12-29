@@ -82,6 +82,9 @@ export interface Health {
   llm_model: string;
   llm_providers: string[];
   stt_model: string;
+  storage?: "memory" | "postgres";
+  database?: "connected" | "in-memory" | "unreachable";
+  db_latency_ms?: number;
 }
 
 export interface StreamEvent {

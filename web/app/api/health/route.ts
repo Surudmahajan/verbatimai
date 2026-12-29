@@ -1,16 +1,34 @@
+import { NextResponse } from "next/server";
 import { getSettings, keysConfigured, providers, speechConfigured } from "@/lib/server/config";
+import { getDeps } from "@/lib/server/deps";
 
 export const dynamic = "force-dynamic";
 
-export function GET() {
+export async function GET() {
   const s = getSettings();
   const ps = providers(s).filter((p) => p.api_key);
-  return Response.json({
-    status: "ok",
-    keys_configured: keysConfigured(s),
-    speech_configured: speechConfigured(s),
-    llm_model: ps.length ? ps[0].models[0] : "",
-    llm_providers: ps.map((p) => p.name),
-    stt_model: speechConfigured(s) ? s.sttModel : "",
-  });
+  const storeHealth = await getDeps().store.ping();
+  if (!storeHealth.ok && storeHealth.error) {
+    console.error("Healthcheck store ping failed:", storeHealth.error);
+  }
+  const database = storeHealth.ok
+    ? storeHealth.storage === "postgres"
+      ? "connected"
+      : "in-memory"
+    : "unreachable";
+
+  return NextResponse.json(
+    {
+      status: storeHealth.ok ? "ok" : "error",
+      keys_configured: keysConfigured(s),
+      speech_configured: speechConfigured(s),
+      llm_model: ps.length ? ps[0].models[0] : "",
+      llm_providers: ps.map((p) => p.name),
+      stt_model: speechConfigured(s) ? s.sttModel : "",
+      storage: storeHealth.storage,
+      database,
+      db_latency_ms: storeHealth.latency_ms,
+    },
+    { status: storeHealth.ok ? 200 : 503 },
+  );
 }

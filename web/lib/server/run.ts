@@ -226,6 +226,39 @@ export async function runLiveChunk(deps: Deps, sessionId: string, filename: stri
   }
 }
 
+/**
+ * One spoken phrase/segment from live speech-to-text (no server Whisper key required).
+ * Segments are stored and checked in order while keeping rolling context across phrases.
+ */
+export async function runLiveTextSegment(
+  deps: Deps,
+  sessionId: string,
+  text: string,
+  offsetS = 0,
+  speaker: string | null = null,
+): Promise<void> {
+  const r = new SessionRunner(deps, sessionId);
+  try {
+    await withLock(`live:${sessionId}`, async () => {
+      const done = await deps.store.getSegments(sessionId);
+      let idx = done.length;
+      const context = done.map((s) => s.text);
+      const parsed = splitTranscript(text);
+      for (const seg of parsed) {
+        if (isNoise(seg.text)) continue;
+        if (seg.start_s === null) seg.start_s = offsetS;
+        if (!seg.speaker && speaker) seg.speaker = speaker;
+        await r.processSegment(idx, seg, context.slice(-LIVE_CONTEXT_SEGMENTS));
+        context.push(seg.text);
+        idx++;
+      }
+    });
+    await Promise.all(r.tasks);
+  } finally {
+    await deps.store.livePending(sessionId, -1);
+  }
+}
+
 /** End a live session once every chunk is transcribed and every claim is checked. */
 export async function finishLive(deps: Deps, sessionId: string, waitMs = LIVE_FINISH_WAIT_MS, pollMs = 1000): Promise<void> {
   const until = Date.now() + waitMs;

@@ -5,7 +5,7 @@ const saved = { ...process.env };
 afterEach(() => {
   process.env = { ...saved };
 });
-const health = async () => (await GET().json()) as Record<string, unknown>;
+const health = async () => (await (await GET()).json()) as Record<string, unknown>;
 
 test("health never leaks keys", async () => {
   Object.assign(process.env, { OPENROUTER_API_KEY: "secret-openrouter", NVIDIA_API_KEY: "", TAVILY_API_KEY: "secret-tavily" });

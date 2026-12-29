@@ -48,6 +48,8 @@ export const api = {
     form.append("offset_s", String(offsetS));
     return call(`/sessions/${id}/live/chunk`, { method: "POST", body: form });
   },
+  sendLiveSegment: (id: string, text: string, offsetS = 0, speaker?: string) =>
+    call(`/sessions/${id}/live/segment`, json({ text, offset_s: offsetS, ...(speaker ? { speaker } : {}) })),
   finishLive: (id: string) => call(`/sessions/${id}/live/finish`, { method: "POST" }),
   eventsUrl: (id: string) => `${API_URL}/sessions/${id}/events`,
 };

@@ -95,54 +95,8 @@ export default function GooeyNav({
     return () => window.removeEventListener("resize", onResize);
   }, [currentIndex, items.length]);
 
-  const spawnBurst = (idx: number) => {
-    if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const container = containerRef.current;
-    const el = itemRefs.current[idx];
-    if (!container || !el) return;
-
-    const cRect = container.getBoundingClientRect();
-    const eRect = el.getBoundingClientRect();
-    const cx = eRect.left - cRect.left + eRect.width / 2;
-    const cy = eRect.top - cRect.top + eRect.height / 2;
-
-    const palette = theme === "dark" ? ARCTIC_PARTICLE_COLORS_DARK : ARCTIC_PARTICLE_COLORS_LIGHT;
-    const count = Math.max(4, Math.min(24, particleCount));
-    const newParticles: BurstParticle[] = [];
-    const batchId = ++burstSeq.current;
-
-    for (let i = 0; i < count; i++) {
-      const baseAngle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
-      const dist = spread * (0.48 + Math.random() * 0.72);
-      const startJitterX = (Math.random() - 0.5) * Math.min(18, eRect.width * 0.35);
-      const startJitterY = (Math.random() - 0.5) * Math.min(10, eRect.height * 0.3);
-      const dur = Math.max(240, animationTime + (Math.random() * 2 - 1) * timeVariance);
-
-      newParticles.push({
-        id: batchId * 100 + i,
-        startX: cx + startJitterX,
-        startY: cy + startJitterY,
-        endX: cx + Math.cos(baseAngle) * dist,
-        endY: cy + Math.sin(baseAngle) * (dist * 0.62),
-        size: 8 + Math.random() * 9,
-        duration: dur,
-        delay: Math.random() * 70,
-        color: palette[i % palette.length],
-        scaleEnd: 0.15 + Math.random() * 0.25,
-      });
-    }
-
-    setParticles((prev) => [...prev, ...newParticles]);
-    const maxLife = animationTime + timeVariance + 160;
-    setTimeout(() => {
-      const minKeepId = batchId * 100 + 100;
-      setParticles((prev) => prev.filter((p) => p.id >= minKeepId));
-    }, maxLife);
-
-    if (wobble > 0) {
-      setWobbling(true);
-      setTimeout(() => setWobbling(false), Math.min(480, animationTime * 0.75));
-    }
+  const spawnBurst = (_idx: number) => {
+    // Kept as a no-op to avoid SVG feGaussianBlur + particle bursts on navigation
   };
 
   const handleSelect = (idx: number, item: GooeyNavItem) => {
@@ -179,26 +133,9 @@ export default function GooeyNav({
 
   return (
     <div ref={containerRef} className={`relative inline-flex items-center ${frameCls} ${className}`}>
-      {/* Inline SVG Gooey Filter */}
-      <svg className="pointer-events-none absolute size-0 overflow-hidden" aria-hidden>
-        <defs>
-          <filter id={filterId}>
-            <feGaussianBlur in="SourceGraphic" stdDeviation={blurDeviation} result="blur" />
-            <feColorMatrix
-              in="blur"
-              mode="matrix"
-              values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9"
-              result="goo"
-            />
-            <feComposite in="SourceGraphic" in2="goo" operator="atop" />
-          </filter>
-        </defs>
-      </svg>
-
-      {/* Gooey metaball layer (pill + burst particles) */}
+      {/* Active pill layer (clean CSS positioning without SVG gooey blur filter) */}
       <div
         aria-hidden
-        style={{ filter: `url(#${filterId})` }}
         className="pointer-events-none absolute inset-0 overflow-visible"
       >
         {pillRect && (
@@ -209,37 +146,12 @@ export default function GooeyNav({
               width: `${pillRect.width}px`,
               height: `${pillRect.height}px`,
               backgroundColor: activePillBg,
-              transform: wobbling
-                ? `scale(${1 + wobble * 0.14}, ${1 - wobble * 0.1})`
-                : hoveredIdx === currentIndex && hoverEffect
-                  ? "scale(1.03)"
-                  : "scale(1)",
               transition:
-                "left 360ms cubic-bezier(0.22, 1, 0.36, 1), top 360ms cubic-bezier(0.22, 1, 0.36, 1), width 360ms cubic-bezier(0.22, 1, 0.36, 1), height 360ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1)",
+                "left 220ms cubic-bezier(0.22, 1, 0.36, 1), top 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), height 220ms cubic-bezier(0.22, 1, 0.36, 1)",
             }}
             className="absolute rounded-lg"
           />
         )}
-
-        {particles.map((p) => (
-          <span
-            key={p.id}
-            style={
-              {
-                left: `${p.startX}px`,
-                top: `${p.startY}px`,
-                width: `${p.size}px`,
-                height: `${p.size}px`,
-                backgroundColor: p.color,
-                "--gx": `${p.endX - p.startX}px`,
-                "--gy": `${p.endY - p.startY}px`,
-                "--gs": p.scaleEnd,
-                animation: `gooey-burst ${p.duration}ms cubic-bezier(0.16, 1, 0.3, 1) ${p.delay}ms forwards`,
-              } as CSSProperties
-            }
-            className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full"
-          />
-        ))}
       </div>
 
       {/* Interactive Links */}

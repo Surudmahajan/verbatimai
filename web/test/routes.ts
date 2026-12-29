@@ -9,6 +9,7 @@ import * as events from "@/app/api/sessions/[id]/events/route";
 import * as link from "@/app/api/sessions/[id]/link/route";
 import * as chunk from "@/app/api/sessions/[id]/live/chunk/route";
 import * as finish from "@/app/api/sessions/[id]/live/finish/route";
+import * as liveSegment from "@/app/api/sessions/[id]/live/segment/route";
 import * as transcript from "@/app/api/sessions/[id]/transcript/route";
 import { fakeDeps, type TestDeps } from "./fixtures";
 
@@ -41,6 +42,7 @@ export class Client {
   arena = (body: unknown, headers: Record<string, string> = {}) => arena.POST(jsonReq("/arena", body, "POST", headers), undefined);
   audio = (id: string, form: FormData) => audio.POST(new Request(`${BASE}/sessions/${id}/audio`, { method: "POST", body: form }), ctx(id));
   chunk = (id: string, form: FormData, headers: Record<string, string> = {}) => chunk.POST(new Request(`${BASE}/sessions/${id}/live/chunk`, { method: "POST", body: form, headers }), ctx(id));
+  liveSegment = (id: string, body: unknown, headers: Record<string, string> = {}) => liveSegment.POST(jsonReq(`/sessions/${id}/live/segment`, body, "POST", headers), ctx(id));
   finish = (id: string) => finish.POST(new Request(`${BASE}/sessions/${id}/live/finish`, { method: "POST" }), ctx(id));
   events = (id: string, headers: Record<string, string> = {}) => events.GET(new Request(`${BASE}/sessions/${id}/events`, { headers }), ctx(id));
 

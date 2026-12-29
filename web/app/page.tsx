@@ -8,7 +8,8 @@ import BorderGlow from "@/components/BorderGlow";
 import FlowingMenu, { type FlowingMenuItem } from "@/components/FlowingMenu";
 import GlassIcons, { type GlassIconItem } from "@/components/GlassIcons";
 import GlassSurface from "@/components/GlassSurface";
-import KeyReveal from "@/components/KeyReveal";
+import { LiveCheckFeed } from "@/components/LiveCheckFeed";
+import { LiveRecorder } from "@/components/LiveRecorder";
 import LiquidDrag, { type LiquidDragItem } from "@/components/LiquidDrag";
 import { AmbientBackdrop, ArcticTooltip, ScrollReveal, VerificationRing } from "@/components/MotionPrimitives";
 import { api } from "@/lib/api";
@@ -17,9 +18,9 @@ import type { Health, SessionSummary } from "@/lib/types";
 type Mode = "paste" | "upload" | "record" | "link";
 
 const MODES: { id: Mode; label: string }[] = [
+  { id: "record", label: "Live recording" },
   { id: "paste", label: "Paste text" },
   { id: "upload", label: "Upload audio" },
-  { id: "record", label: "Record" },
   { id: "link", label: "Link" },
 ];
 
@@ -162,51 +163,24 @@ export default function Home() {
   const [health, setHealth] = useState<Health | null>(null);
   const [healthErr, setHealthErr] = useState("");
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [mode, setMode] = useState<Mode>("paste");
+  const [mode, setMode] = useState<Mode>("record");
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
-  const [recording, setRecording] = useState(false);
-  const [seconds, setSeconds] = useState(0);
-  const recorder = useRef<MediaRecorder | null>(null);
-  const chunks = useRef<Blob[]>([]);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [liveSessionId, setLiveSessionId] = useState<string | null>(null);
 
   useEffect(() => {
     api.health().then(setHealth).catch(() => setHealthErr("The checking service isn't reachable. Start the app (npm run dev), then reload this page."));
     api.sessions().then(setSessions).catch(() => {});
   }, []);
 
-  async function startRecording() {
-    setError("");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
-      chunks.current = [];
-      rec.ondataavailable = (e) => e.data.size && chunks.current.push(e.data);
-      rec.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunks.current, { type: rec.mimeType || "audio/webm" });
-        setFile(new File([blob], "recording.webm", { type: blob.type }));
-      };
-      rec.start();
-      recorder.current = rec;
-      setRecording(true);
-      setSeconds(0);
-      timer.current = setInterval(() => setSeconds((s) => s + 1), 1000);
-    } catch {
-      setError("The microphone is blocked. Allow microphone access in your browser, then try again.");
-    }
-  }
-
-  function stopRecording() {
-    recorder.current?.stop();
-    setRecording(false);
-    if (timer.current) clearInterval(timer.current);
+  async function startInlineLiveSession(): Promise<string> {
+    const { id } = await api.createSession(title.trim() || "Live recording");
+    setLiveSessionId(id);
+    return id;
   }
 
   async function submit() {
@@ -215,7 +189,7 @@ export default function Home() {
     try {
       const name =
         title.trim() ||
-        (mode === "paste" ? "Pasted transcript" : mode === "link" ? link.trim().replace(/^https?:\/\/(www\.)?/, "").slice(0, 120) : file?.name || "Audio recording");
+        (mode === "paste" ? "Pasted transcript" : mode === "link" ? link.trim().replace(/^https?:\/\/(www\.)?/, "").slice(0, 120) : file?.name || "Audio upload");
       const { id } = await api.createSession(name);
       if (mode === "paste") await api.sendTranscript(id, text);
       else if (mode === "link") await api.sendLink(id, link.trim());
@@ -239,7 +213,7 @@ export default function Home() {
     }
   }
 
-  const ready = !busy && !recording && (mode === "paste" ? text.trim().length >= 10 : mode === "link" ? /^https?:\/\/\S+\.\S+/.test(link.trim()) : !!file);
+  const ready = !busy && (mode === "paste" ? text.trim().length >= 10 : mode === "link" ? /^https?:\/\/\S+\.\S+/.test(link.trim()) : mode === "upload" ? !!file : false);
   const keysMissing = health && !health.keys_configured;
   const noSpeech = !!health && !health.speech_configured;
 
@@ -275,8 +249,12 @@ export default function Home() {
               guess.
             </p>
             <div className="hero-reveal-delay-2 mt-8 flex flex-wrap gap-3">
-              <a href="#check" className="arctic-btn-primary rounded-lg px-5 py-2.5 text-sm font-semibold">
-                Check a transcript
+              <a
+                href="#check"
+                onClick={() => setMode("record")}
+                className="arctic-btn-primary rounded-lg px-5 py-2.5 text-sm font-semibold"
+              >
+                Start live recording
               </a>
               <Link href="/arena" className="arctic-btn-secondary rounded-lg px-5 py-2.5 text-sm font-semibold">
                 Watch two AIs debate
@@ -349,15 +327,15 @@ export default function Home() {
         <ScrollReveal className="mx-auto max-w-6xl px-5 py-14 grid lg:grid-cols-[16.5rem_minmax(0,1fr)] gap-x-14 gap-y-8">
           <div className="space-y-4">
             <div>
-              <h2 className="text-2xl font-semibold tracking-tight text-ink">Check a transcript</h2>
+              <h2 className="text-2xl font-semibold tracking-tight text-ink">Live recording &amp; checking</h2>
               <p className="mt-2 text-sm text-soft leading-relaxed">
-                Claims appear and get checked as the text is read, a few seconds each. Opinions are shown but not checked.
+                Speak into your mic to see claims extracted and verified live in real time — or paste a transcript, upload audio, or check a link.
               </p>
             </div>
             <ul className="hidden lg:grid gap-2 text-xs text-soft border-t border-line pt-4">
               <li className="flex items-center gap-2">
                 <span className="size-1.5 rounded-full bg-teal" aria-hidden />
-                Paste text, upload audio, or record live
+                Live microphone checking as you talk
               </li>
               <li className="flex items-center gap-2">
                 <span className="size-1.5 rounded-full bg-sage" aria-hidden />
@@ -493,7 +471,7 @@ export default function Home() {
                 </motion.label>
               )}
 
-              {noSpeech && (mode === "upload" || mode === "record") && (
+              {noSpeech && mode === "upload" && (
                 <motion.p
                   key="no-speech"
                   initial={{ opacity: 0, y: 6 }}
@@ -502,93 +480,61 @@ export default function Home() {
                   transition={{ duration: 0.2 }}
                   className="rounded-xl border border-line-strong bg-paper/75 px-6 py-8 text-sm text-soft"
                 >
-                  Audio can&apos;t be checked on this server because speech-to-text isn&apos;t set up. Paste a transcript or a link instead.
+                  Audio file upload requires server speech-to-text, which isn&apos;t configured here. Use Live recording (browser voice), paste a transcript, or check a link instead.
                 </motion.p>
               )}
 
-              {mode === "record" && !noSpeech && (
+              {mode === "record" && (
                 <motion.div
                   key="record"
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={{ duration: 0.2 }}
-                  className="flex items-center gap-5 rounded-xl border border-line-strong bg-paper/75 px-6 py-8"
+                  className="space-y-4"
                 >
-                  <div className="relative shrink-0">
-                    {recording && (
-                      <span className="absolute -inset-1.5 rounded-full bg-bad/25 animate-ping" aria-hidden />
-                    )}
+                  <LiveRecorder
+                    id={liveSessionId}
+                    onStartSession={startInlineLiveSession}
+                    speechConfigured={Boolean(health?.speech_configured)}
+                    disabled={!!keysMissing || busy}
+                    compact
+                  />
+                  {liveSessionId && <LiveCheckFeed id={liveSessionId} />}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-soft">
+                    <span>Prefer a dedicated full-screen workspace?</span>
                     <button
-                      onClick={recording ? stopRecording : startRecording}
-                      className={`relative size-14 shrink-0 rounded-full grid place-items-center transition-all duration-200 ${
-                        recording
-                          ? "bg-bad shadow-md scale-105"
-                          : "bg-sheet ring-1 ring-line-strong hover:ring-bad hover:scale-105"
-                      }`}
-                      aria-label={recording ? "Stop recording" : "Start recording"}
+                      type="button"
+                      onClick={goLive}
+                      disabled={busy || !!keysMissing}
+                      className="font-medium text-teal underline underline-offset-4 hover:text-forest disabled:opacity-40 transition-colors"
                     >
-                      <span className={recording ? "size-4 rounded-[3px] bg-sheet" : "size-4 rounded-full bg-bad"} />
+                      Open full-screen live mode →
                     </button>
-                  </div>
-                  <div className="text-sm">
-                    <p className="font-medium num text-ink">
-                      {recording ? `Recording, ${seconds} s` : file ? "Recording ready to check" : "Record from your microphone"}
-                    </p>
-                    <p className="text-soft">{recording ? "Press the button again to stop." : "Press the red button to start."}</p>
-                    {!recording && !file && (
-                      <button
-                        onClick={goLive}
-                        disabled={busy || !!keysMissing}
-                        className="mt-2 font-medium text-teal underline underline-offset-4 hover:text-forest disabled:opacity-40 transition-colors"
-                      >
-                        Or check claims live, while you talk
-                      </button>
-                    )}
                   </div>
                 </motion.div>
               )}
             </AnimatePresence>
 
             {error && <p className="rounded-r-lg border-l-2 border-bad bg-bad-tint/55 py-2 pl-4 pr-3 text-sm text-bad">{error}</p>}
-            <div className="flex flex-wrap items-center gap-4 pt-1">
-              <button
-                disabled={!ready || !!keysMissing}
-                onClick={submit}
-                className="arctic-btn-primary inline-flex items-center gap-2.5 rounded-lg px-6 py-2.5 text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none disabled:transform-none"
-              >
-                {busy && <VerificationRing size="sm" />}
-                {busy ? "Starting…" : "Check the claims"}
-              </button>
-              {health?.keys_configured && (
-                <span className="text-xs text-soft">
-                  Judged by {health.llm_model.replace(/^.*\//, "")} on {health.llm_providers.join(", then ")}
-                  {health.speech_configured ? `, ${health.stt_model} for speech` : ""} and Tavily for search.
-                </span>
-              )}
-            </div>
-            <div className="border-t border-line pt-4 flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs text-soft">
-                Sample <code className="rounded bg-secondary-bg px-1 py-0.5 font-mono text-[11px] text-forest">.env</code> key format (keys stay server-side):
-              </span>
-              <KeyReveal
-                value="va_demo_9Vx2Lm74"
-                label="API key"
-                mode="hold"
-                hideAfter={5000}
-                prefix={3}
-                suffix={4}
-                background="#354B40"
-                color="#F4F7F2"
-                accent="#A3B9A5"
-                width={352}
-                radius={18}
-                stagger={16}
-                showIcon
-                copyable
-                disabled={false}
-              />
-            </div>
+            {mode !== "record" && (
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <button
+                  disabled={!ready || !!keysMissing}
+                  onClick={submit}
+                  className="arctic-btn-primary inline-flex items-center gap-2.5 rounded-lg px-6 py-2.5 text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none disabled:transform-none"
+                >
+                  {busy && <VerificationRing size="sm" />}
+                  {busy ? "Starting…" : "Check the claims"}
+                </button>
+                {health?.keys_configured && (
+                  <span className="text-xs text-soft">
+                    Judged by {health.llm_model.replace(/^.*\//, "")} on {health.llm_providers.join(", then ")}
+                    {health.speech_configured ? `, ${health.stt_model} for speech` : ""} and Tavily for search.
+                  </span>
+                )}
+              </div>
+            )}
             </div>
           </BorderGlow>
         </ScrollReveal>

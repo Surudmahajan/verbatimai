@@ -4,7 +4,7 @@ import { fromVerdictRow, sortSources, verdictRow } from "./common";
 import {
   newId, nowIso,
   type ClaimBundle, type ClaimRow, type Meta, type SegmentRow, type SessionPatch, type SessionRow,
-  type SessionSummaryRow, type SourceRow, type Store, type StoredEvent, type VerdictRow,
+  type SessionSummaryRow, type SourceRow, type Store, type StoreHealth, type StoredEvent, type VerdictRow,
 } from "./types";
 
 const clone = <T>(x: T): T => structuredClone(x);
@@ -107,8 +107,9 @@ export class MemoryStore implements Store {
     this.cache.set(normText, claimId);
   }
 
-  async cacheEntries(): Promise<[string, string][]> {
-    return [...this.cache.entries()];
+  async cacheEntries(limit = 2000): Promise<[string, string][]> {
+    const entries = [...this.cache.entries()];
+    return limit > 0 && entries.length > limit ? entries.slice(-limit) : entries;
   }
 
   async getJudgmentAndResult(claimId: string) {
@@ -179,6 +180,11 @@ export class MemoryStore implements Store {
   }
 
   async hitRateLimit(key: string, windowMs: number, nowMs = Date.now()) {
+    if (this.rateLimits.size > 500) {
+      for (const [k, v] of this.rateLimits) {
+        if (v.resetAt <= nowMs) this.rateLimits.delete(k);
+      }
+    }
     const cur = this.rateLimits.get(key);
     if (!cur || cur.resetAt <= nowMs) {
       const next = { count: 1, resetAt: nowMs + windowMs };
@@ -187,5 +193,9 @@ export class MemoryStore implements Store {
     }
     cur.count += 1;
     return { ...cur };
+  }
+
+  async ping(): Promise<StoreHealth> {
+    return { ok: true, storage: "memory", latency_ms: 0 };
   }
 }
