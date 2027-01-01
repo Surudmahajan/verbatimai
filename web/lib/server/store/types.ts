@@ -146,4 +146,4 @@ export interface Store {
 }
 
 export const nowIso = () => new Date().toISOString().replace("Z", "+00:00");
-export const newId = () => crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+export const newId = () => crypto.randomUUID().replace(/-/g, "").slice(0, 24);

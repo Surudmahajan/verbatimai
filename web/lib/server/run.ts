@@ -16,7 +16,7 @@ import { claimView } from "./store/views";
 import type { Store } from "./store/types";
 import { cpSlice, pyStrip } from "./text";
 
-export const CONCURRENCY = 5;
+export const CONCURRENCY = 8;
 
 export interface Deps {
   store: Store;
@@ -99,6 +99,20 @@ export class SessionRunner {
     return this.maxClaims !== null && this.factual >= this.maxClaims;
   }
 
+  /** Store one pre-extracted segment's claims and queue their verification checks. */
+  async commitExtractedSegment(segId: string, claims: Awaited<ReturnType<typeof extractClaims>>): Promise<void> {
+    const db = this.d.store;
+    for (const c of claims) {
+      if (this.full) break;
+      const cid = await db.addClaim(this.sid, segId, c.text, cacheKey(c.text), c.type, c.speaker);
+      await this.emitClaim(cid);
+      if (c.type === "factual") {
+        this.factual++;
+        this.tasks.push(this.check(cid, c.text));
+      }
+    }
+  }
+
   /** Store one segment, extract its claims, and start checking them (checks run in the background). */
   async processSegment(idx: number, s: Seg, context: string[]): Promise<void> {
     const db = this.d.store;
@@ -111,23 +125,38 @@ export class SessionRunner {
       console.error(`extraction failed for segment ${seg.id}`, exc);
       await db.emit(this.sid, "segment_error", { segment_id: seg.id, error: errText(exc) });
     }
-    for (const c of claims) {
-      if (this.full) break;
-      const cid = await db.addClaim(this.sid, seg.id, c.text, cacheKey(c.text), c.type, c.speaker);
-      await this.emitClaim(cid);
-      if (c.type === "factual") {
-        this.factual++;
-        this.tasks.push(this.check(cid, c.text));
-      }
-    }
+    await this.commitExtractedSegment(seg.id, claims);
   }
 
   async processSegments(segs: Seg[]): Promise<void> {
-    const context: string[] = [];
-    for (const [idx, s] of segs.entries()) {
+    const db = this.d.store;
+    for (let start = 0; start < segs.length; start += CONCURRENCY) {
       if (this.full) break;
-      await this.processSegment(idx, s, context);
-      context.push(s.text);
+      const wave = segs.slice(start, start + CONCURRENCY);
+      const jobs = wave.map(async (s, offset) => {
+        const idx = start + offset;
+        const context = segs.slice(Math.max(0, idx - 2), idx).map((x) => x.text);
+        try {
+          return { claims: await extractClaims(s.text, context, this.d.llm, s.speaker), error: null as unknown };
+        } catch (exc) {
+          return { claims: [] as Awaited<ReturnType<typeof extractClaims>>, error: exc };
+        }
+      });
+
+      for (let offset = 0; offset < wave.length; offset++) {
+        if (this.full) break;
+        const idx = start + offset;
+        const s = wave[offset];
+        const seg = await db.addSegment(this.sid, idx, s.text, s.start_s, s.end_s, s.speaker);
+        await db.emit(this.sid, "segment", { ...seg });
+        const outcome = await jobs[offset];
+        if (outcome.error) {
+          console.error(`extraction failed for segment ${seg.id}`, outcome.error);
+          await db.emit(this.sid, "segment_error", { segment_id: seg.id, error: errText(outcome.error) });
+        } else {
+          await this.commitExtractedSegment(seg.id, outcome.claims);
+        }
+      }
     }
   }
 
@@ -239,20 +268,42 @@ export async function runLiveTextSegment(
 ): Promise<void> {
   const r = new SessionRunner(deps, sessionId);
   try {
+    const parsed = splitTranscript(text).filter((seg) => !isNoise(seg.text));
+    if (!parsed.length) return;
+
+    // Hold the session lock only for fast sequential segment registration; run LLM extraction & verification concurrently.
+    const registered: { segId: string; text: string; speaker: string | null; context: string[] }[] = [];
     await withLock(`live:${sessionId}`, async () => {
       const done = await deps.store.getSegments(sessionId);
       let idx = done.length;
       const context = done.map((s) => s.text);
-      const parsed = splitTranscript(text);
       for (const seg of parsed) {
-        if (isNoise(seg.text)) continue;
         if (seg.start_s === null) seg.start_s = offsetS;
         if (!seg.speaker && speaker) seg.speaker = speaker;
-        await r.processSegment(idx, seg, context.slice(-LIVE_CONTEXT_SEGMENTS));
+        const row = await deps.store.addSegment(sessionId, idx, seg.text, seg.start_s, seg.end_s, seg.speaker);
+        await deps.store.emit(sessionId, "segment", { ...row });
+        registered.push({
+          segId: row.id,
+          text: seg.text,
+          speaker: seg.speaker,
+          context: context.slice(-LIVE_CONTEXT_SEGMENTS),
+        });
         context.push(seg.text);
         idx++;
       }
     });
+
+    await Promise.all(
+      registered.map(async (item) => {
+        try {
+          const claims = await extractClaims(item.text, item.context, deps.llm, item.speaker);
+          await r.commitExtractedSegment(item.segId, claims);
+        } catch (exc) {
+          console.error(`extraction failed for segment ${item.segId}`, exc);
+          await deps.store.emit(sessionId, "segment_error", { segment_id: item.segId, error: errText(exc) });
+        }
+      }),
+    );
     await Promise.all(r.tasks);
   } finally {
     await deps.store.livePending(sessionId, -1);

@@ -530,7 +530,8 @@ export default function Home() {
                 {health?.keys_configured && (
                   <span className="text-xs text-soft">
                     Judged by {health.llm_model.replace(/^.*\//, "")} on {health.llm_providers.join(", then ")}
-                    {health.speech_configured ? `, ${health.stt_model} for speech` : ""} and Tavily for search.
+                    {health.speech_configured ? `, ${health.stt_model} for speech` : ""} and{" "}
+                    {health.search_providers?.length ? health.search_providers.join(", then ") : "web search"} for evidence.
                   </span>
                 )}
               </div>

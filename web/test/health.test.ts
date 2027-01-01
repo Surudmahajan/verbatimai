@@ -16,8 +16,31 @@ test("health never leaks keys", async () => {
 });
 
 test("health reports missing keys", async () => {
-  Object.assign(process.env, { OPENROUTER_API_KEY: "", NVIDIA_API_KEY: "", TAVILY_API_KEY: "" });
+  Object.assign(process.env, {
+    OPENROUTER_API_KEY: "",
+    NVIDIA_API_KEY: "",
+    TAVILY_API_KEY: "",
+    PARALLEL_API_KEY: "",
+    SERPER_API_KEY: "",
+    JINA_API_KEY: "",
+  });
   expect((await health()).keys_configured).toBe(false);
+});
+
+test("Serper or Parallel search key satisfies keys_configured without Tavily", async () => {
+  Object.assign(process.env, {
+    OPENROUTER_API_KEY: "",
+    NVIDIA_API_KEY: "secret-nv",
+    TAVILY_API_KEY: "",
+    PARALLEL_API_KEY: "secret-parallel",
+    SERPER_API_KEY: "secret-serper",
+    JINA_API_KEY: "",
+    SEARCH_PROVIDERS: "parallel,serper",
+  });
+  const body = await health();
+  expect(body.keys_configured).toBe(true);
+  expect(body.search_providers).toEqual(["Parallel", "Serper"]);
+  expect(JSON.stringify(body)).not.toContain("secret");
 });
 
 test("NVIDIA alone is enough", async () => {

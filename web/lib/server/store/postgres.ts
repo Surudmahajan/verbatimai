@@ -39,6 +39,14 @@ const SCHEMA = `DO $$ BEGIN
   CREATE INDEX IF NOT EXISTS ix_claims_session_order ON claims(session_id, created_at, n);
   CREATE INDEX IF NOT EXISTS ix_sources_claim ON sources(claim_id);
   CREATE INDEX IF NOT EXISTS ix_rate_limits_reset ON rate_limits(reset_at);
+  ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE segments ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE claims ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE sources ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE verdicts ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE claim_cache ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE events ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE rate_limits ENABLE ROW LEVEL SECURITY;
 END $$`;
 
 const POLL_MS = 400;

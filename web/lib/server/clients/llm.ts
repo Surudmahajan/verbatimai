@@ -60,7 +60,7 @@ export class ChatClient implements LLMClient {
   private async post(p: Provider, model: string, messages: Message[], temperature: number): Promise<Response> {
     const key = `${p.name}\u0000${model}`;
     const headers = { Authorization: `Bearer ${p.api_key}`, "Content-Type": "application/json", ...p.extra_headers };
-    const opts = { timeoutMs: 25_000, retries: 1, fastFail429: true, ...this.retry, service: `${p.name} chat (${model})` };
+    const opts = { timeoutMs: 18_000, retries: 0, fastFail429: true, ...this.retry, service: `${p.name} chat (${model})` };
     const jsonMode = !this.noJsonMode.has(key);
     const send = (json: boolean) =>
       requestWithRetry(`${p.base_url}/chat/completions`, {
@@ -96,7 +96,10 @@ export class ChatClient implements LLMClient {
             this.exhausted.add(key);
             last = exc;
           } else if (exc instanceof ExternalAPIError) {
-            // this call failed here; try the next model, don't blacklist
+            const msg = String(exc.message);
+            if (msg.includes("HTTP 404") || msg.includes("HTTP 410") || msg.includes("TimeoutError")) {
+              this.exhausted.add(key);
+            }
             console.warn(`${exc.message}; trying the next model`);
             last = exc;
           } else {

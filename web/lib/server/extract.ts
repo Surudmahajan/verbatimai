@@ -7,12 +7,16 @@ import { pyStrip } from "./text";
 export const SYSTEM = `You extract factual claims from a transcript of live speech.
 
 For the CURRENT segment only (earlier segments are context for resolving references):
-- List each distinct claim about the world, rewritten as ONE self-contained sentence with no pronouns
+- List each distinct claim about the world, rewritten as ONE self-contained sentence in clear English with no pronouns
   ("India's GDP grew 8.2% in FY24", not "it grew 8.2% that year").
+- ALWAYS write the extracted claim text in natural English even if the segment is in Hindi, Marathi, Spanish, or Hinglish;
+  preserve exact numbers, dates, units and proper names.
+- Never guess or expand unclear speech-to-text words in parentheses (e.g. do not invent "(ribosome)" for a misheard word).
+- Do not split one statement into multiple overlapping or contradictory paraphrases.
 - type "factual" = can be checked against public sources (statistics, dates, events, science).
   type "opinion" = a value judgment, prediction or preference.
 - Skip greetings, questions, filler and claims about the speakers themselves.
-- Keep numbers, dates and names exactly as spoken. Do not add facts that were not said.
+- Keep numbers, dates and names as spoken. Do not add facts that were not said.
 - If there are no claims, return an empty list.
 
 Reply with JSON only: {"claims": [{"text": "...", "type": "factual" | "opinion", "speaker": null}]}

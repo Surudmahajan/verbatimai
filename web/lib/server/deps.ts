@@ -1,8 +1,8 @@
 /** The pipeline's dependencies for this server process, plus test hooks. */
 import { after } from "next/server";
 import { ChatClient } from "./clients/llm";
+import { createSearchClient } from "./clients/search";
 import { NoSpeech, WhisperClient } from "./clients/speech";
-import { TavilyClient } from "./clients/tavily";
 import { getSettings, providers, speechConfigured } from "./config";
 import { withDeadline, type Deps } from "./run";
 import { getStore } from "./store";
@@ -19,7 +19,7 @@ export function getDeps(): Deps {
     g.__verbatimDeps = {
       store: getStore(),
       llm: new ChatClient(providers(s)),
-      search: new TavilyClient(s.tavilyApiKey),
+      search: createSearchClient(s),
       speech: speechConfigured(s) ? new WhisperClient(s.sttBaseUrl, s.sttApiKey, s.sttModel) : new NoSpeech(),
     };
   }

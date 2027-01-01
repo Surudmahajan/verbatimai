@@ -145,3 +145,20 @@ test("ChatClient fails over immediately on 429 without retrying the same model",
 test("no provider configured is a clear error", async () => {
   await expect(new ChatClient([prov({ api_key: "", models: ["m"] })]).chatJson("s", "u", parseExtractedClaims)).rejects.toThrow(/no AI provider configured/);
 });
+
+test("extractClaims supports non-English segments normalized to English claims", async () => {
+  let seenSystem = "";
+  const llm = {
+    chatJson: async <T,>(system: string, _user: string, validate: (data: unknown) => T): Promise<T> => {
+      seenSystem = system;
+      return validate({
+        claims: [{ text: "Chandrayaan-3 landed on the Moon in August 2023.", type: "factual", speaker: "Asha" }],
+      });
+    },
+  };
+  const claims = await extractClaims("Asha: चंद्रयान-3 अगस्त 2023 में चांद पर उतरा।", [], llm);
+  expect(seenSystem).toContain("ALWAYS write the extracted claim text in natural English");
+  expect(claims).toEqual([
+    { text: "Chandrayaan-3 landed on the Moon in August 2023.", type: "factual", speaker: "Asha" },
+  ]);
+});

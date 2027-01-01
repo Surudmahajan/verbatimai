@@ -1,4 +1,4 @@
-import { handler, int, json, readJson, requireKeys, startOnce, str } from "@/lib/server/api";
+import { handler, int, jsonWithSessionCookie, readJson, requireKeys, startOnce, str } from "@/lib/server/api";
 import { runArena } from "@/lib/server/arena";
 import { background, getDeps } from "@/lib/server/deps";
 import { enforceRateLimit } from "@/lib/server/rateLimit";
@@ -19,5 +19,5 @@ export const POST = handler(async (req: Request) => {
   const sid = await d.store.createSession(`Arena: ${topic}`, "arena", { topic, rounds });
   await startOnce(sid, (await d.store.getSessionRow(sid))!);
   background(() => runArena(d, sid, topic, rounds), sid);
-  return json({ id: sid }, 201);
+  return jsonWithSessionCookie(req, sid, { id: sid }, 201);
 });

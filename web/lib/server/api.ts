@@ -1,9 +1,25 @@
-/** Route helpers: FastAPI-style errors ({"detail": ...}) and the same checks the Python API made. */
+/** Route helpers: CSRF origin check, session ownership cookies (anti-IDOR), upload validation, and safe error formatting. */
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSettings, keysConfigured, speechConfigured } from "./config";
 import { getDeps, skipKeyCheck } from "./deps";
 import type { SessionRow } from "./store/types";
 import { cpLen } from "./text";
+
+const OWNER_COOKIE = "verbatim_sessions";
+const MAX_OWNED_COOKIES = 25;
+const MAX_JSON_BYTES = 256 * 1024;
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+const gSecret = globalThis as unknown as { __verbatimCookieSecret?: string };
+function sessionSecret(): string {
+  const configured = (process.env.VERBATIM_SESSION_SECRET ?? "").trim();
+  if (configured) return configured;
+  if (!gSecret.__verbatimCookieSecret) {
+    gSecret.__verbatimCookieSecret = randomBytes(32).toString("hex");
+  }
+  return gSecret.__verbatimCookieSecret;
+}
 
 export class HttpError extends Error {
   constructor(readonly status: number, readonly detail: unknown, readonly headers?: HeadersInit) {
@@ -15,10 +31,114 @@ export const json = (body: unknown, status = 200, headers?: HeadersInit) => Next
 
 export type RouteCtx = { params: Promise<{ id: string }> };
 
-/** Wrap a handler: HttpError becomes {"detail": ...}; anything else is a plain 500. */
+function expectedHosts(req: Request): Set<string> {
+  const hosts = new Set<string>();
+  const h = req.headers.get("x-forwarded-host") || req.headers.get("host");
+  if (h) hosts.add(h.split(",")[0].trim().toLowerCase());
+  for (const envHost of [process.env.VERCEL_PROJECT_PRODUCTION_URL, process.env.SITE_URL]) {
+    if (!envHost) continue;
+    try {
+      const normalized = envHost.startsWith("http") ? new URL(envHost).host : envHost;
+      if (normalized) hosts.add(normalized.toLowerCase());
+    } catch {
+      // ignore invalid URL env
+    }
+  }
+  return hosts;
+}
+
+/** Block cross-site POST/PUT/PATCH/DELETE requests from untrusted browser origins (CSRF). */
+export function verifySameOrigin(req: Request): void {
+  if (SAFE_METHODS.has(req.method.toUpperCase())) return;
+  const origin = req.headers.get("origin");
+  const referer = req.headers.get("referer");
+  const source = origin || referer;
+  if (!source) return;
+  let sourceHost: string;
+  try {
+    sourceHost = new URL(source).host.toLowerCase();
+  } catch {
+    throw new HttpError(403, "Cross-site request blocked");
+  }
+  const allowed = expectedHosts(req);
+  if (allowed.size > 0 && !allowed.has(sourceHost)) {
+    throw new HttpError(403, "Cross-site request blocked");
+  }
+}
+
+export function signSessionToken(sessionId: string): string {
+  const mac = createHmac("sha256", sessionSecret()).update(sessionId).digest("hex").slice(0, 32);
+  return `${sessionId}.${mac}`;
+}
+
+function verifyToken(token: string): string | null {
+  const dot = token.indexOf(".");
+  if (dot <= 0) return null;
+  const sid = token.slice(0, dot);
+  const expected = signSessionToken(sid);
+  const a = Buffer.from(token);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  return sid;
+}
+
+function parseCookieValue(cookieHeader: string | null, name: string): string {
+  if (!cookieHeader) return "";
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    }
+  }
+  return "";
+}
+
+/** Return the set of session IDs cryptographically signed in this caller's HttpOnly cookie or X-Session-Token. */
+export function verifiedSessionIds(req: Request): Set<string> {
+  const ids = new Set<string>();
+  const rawCookie = parseCookieValue(req.headers.get("cookie"), OWNER_COOKIE);
+  if (rawCookie) {
+    for (const tok of rawCookie.split(",")) {
+      const sid = verifyToken(tok.trim());
+      if (sid) ids.add(sid);
+    }
+  }
+  const headerTok = req.headers.get("x-session-token")?.trim();
+  if (headerTok) {
+    const sid = verifyToken(headerTok);
+    if (sid) ids.add(sid);
+  }
+  return ids;
+}
+
+export function requireSessionOwner(req: Request, sessionId: string): void {
+  if (!verifiedSessionIds(req).has(sessionId)) {
+    throw new HttpError(403, "Forbidden: you do not own this session.");
+  }
+}
+
+export function jsonWithSessionCookie(req: Request, sessionId: string, body: unknown, status = 201): NextResponse {
+  const existing = [...verifiedSessionIds(req)].filter((id) => id !== sessionId);
+  const nextIds = [sessionId, ...existing].slice(0, MAX_OWNED_COOKIES);
+  const cookieVal = nextIds.map(signSessionToken).join(",");
+  const res = NextResponse.json(body, { status });
+  const isHttps = req.headers.get("x-forwarded-proto") === "https" || process.env.VERCEL === "1";
+  res.cookies.set(OWNER_COOKIE, cookieVal, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isHttps,
+    path: "/",
+    maxAge: 30 * 24 * 3600,
+  });
+  return res;
+}
+
+/** Wrap a handler: checks same-origin CSRF, turns HttpError into {"detail": ...}; anything else is a plain 500. */
 export function handler<C>(fn: (req: Request, ctx: C) => Promise<Response>) {
   return async (req: Request, ctx: C): Promise<Response> => {
     try {
+      verifySameOrigin(req);
       return await fn(req, ctx);
     } catch (exc) {
       if (exc instanceof HttpError) return json({ detail: exc.detail }, exc.status, exc.headers);
@@ -31,7 +151,10 @@ export function handler<C>(fn: (req: Request, ctx: C) => Promise<Response>) {
 export function requireKeys(): void {
   if (skipKeyCheck()) return;
   if (!keysConfigured(getSettings())) {
-    throw new HttpError(503, "API keys missing: set OPENROUTER_API_KEY or NVIDIA_API_KEY, and TAVILY_API_KEY, in .env (or the Vercel project settings), then restart or redeploy.");
+    throw new HttpError(
+      503,
+      "API keys missing: set OPENROUTER_API_KEY or NVIDIA_API_KEY, plus a search key (PARALLEL_API_KEY, SERPER_API_KEY, JINA_API_KEY, or TAVILY_API_KEY), in .env (or Vercel env), then restart or redeploy.",
+    );
   }
 }
 
@@ -60,13 +183,28 @@ const invalid = (loc: string[], msg: string, type: string, input?: unknown) =>
   new HttpError(422, [{ type, loc, msg, input }]);
 
 export async function readJson(req: Request): Promise<Record<string, unknown>> {
-  let body: unknown;
+  const contentLen = Number(req.headers.get("content-length") ?? "0");
+  if (Number.isFinite(contentLen) && contentLen > MAX_JSON_BYTES) {
+    throw new HttpError(413, "Request body too large");
+  }
+  let rawText: string;
   try {
-    body = await req.json();
+    rawText = await req.text();
   } catch {
     throw invalid(["body"], "JSON decode error", "json_invalid");
   }
-  if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid(["body"], "Input should be a valid dictionary", "dict_type", body);
+  if (Buffer.byteLength(rawText, "utf8") > MAX_JSON_BYTES) {
+    throw new HttpError(413, "Request body too large");
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(rawText);
+  } catch {
+    throw invalid(["body"], "JSON decode error", "json_invalid");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw invalid(["body"], "Input should be a valid dictionary", "dict_type");
+  }
   return body as Record<string, unknown>;
 }
 
@@ -74,23 +212,62 @@ export async function readJson(req: Request): Promise<Record<string, unknown>> {
 export function str(body: Record<string, unknown>, field: string, o: { min?: number; max?: number; def?: string } = {}): string {
   const v = body[field] ?? o.def;
   if (v === undefined) throw invalid(["body", field], "Field required", "missing");
-  if (typeof v !== "string") throw invalid(["body", field], "Input should be a valid string", "string_type", v);
+  if (typeof v !== "string") throw invalid(["body", field], "Input should be a valid string", "string_type");
   const n = cpLen(v);
-  if (o.min !== undefined && n < o.min) throw invalid(["body", field], `String should have at least ${o.min} characters`, "string_too_short", v);
-  if (o.max !== undefined && n > o.max) throw invalid(["body", field], `String should have at most ${o.max} characters`, "string_too_long", v);
+  if (o.min !== undefined && n < o.min) throw invalid(["body", field], `String should have at least ${o.min} characters`, "string_too_short");
+  if (o.max !== undefined && n > o.max) throw invalid(["body", field], `String should have at most ${o.max} characters`, "string_too_long");
   return v;
 }
 
 export function int(body: Record<string, unknown>, field: string, o: { min: number; max: number; def: number }): number {
   const v = body[field] ?? o.def;
-  if (typeof v !== "number" || !Number.isInteger(v)) throw invalid(["body", field], "Input should be a valid integer", "int_type", v);
-  if (v < o.min) throw invalid(["body", field], `Input should be greater than or equal to ${o.min}`, "greater_than_equal", v);
-  if (v > o.max) throw invalid(["body", field], `Input should be less than or equal to ${o.max}`, "less_than_equal", v);
+  if (typeof v !== "number" || !Number.isInteger(v)) throw invalid(["body", field], "Input should be a valid integer", "int_type");
+  if (v < o.min) throw invalid(["body", field], `Input should be greater than or equal to ${o.min}`, "greater_than_equal");
+  if (v > o.max) throw invalid(["body", field], `Input should be less than or equal to ${o.max}`, "less_than_equal");
   return v;
 }
 
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // the usual Whisper-style upload limit
 export const AUDIO_TYPES = [".mp3", ".wav", ".m4a", ".webm", ".ogg", ".mp4", ".flac", ".mpeg", ".mpga"];
+
+function isDisguisedNonAudio(bytes: Uint8Array): boolean {
+  if (bytes.length < 4) return false;
+  const headAscii = Buffer.from(bytes.subarray(0, 64)).toString("utf8").trimStart().toLowerCase();
+  if (headAscii.startsWith("<!doctype") || headAscii.startsWith("<html") || headAscii.startsWith("<script") || headAscii.startsWith("<svg")) {
+    return true;
+  }
+  // Reject Windows PE (MZ), Linux ELF, PDF, and ZIP executables renamed to .mp3/.webm
+  if (bytes[0] === 0x4d && bytes[1] === 0x5a) return true;
+  if (bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) return true;
+  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return true;
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) return true;
+  return false;
+}
+
+export function hasValidAudioSignature(bytes: Uint8Array): boolean {
+  if (bytes.length < 4 || isDisguisedNonAudio(bytes)) return false;
+  const b0 = bytes[0], b1 = bytes[1], b2 = bytes[2], b3 = bytes[3];
+  // EBML/WebM/Matroska
+  if (b0 === 0x1a && b1 === 0x45 && b2 === 0xdf && b3 === 0xa3) return true;
+  // OggS
+  if (b0 === 0x4f && b1 === 0x67 && b2 === 0x67 && b3 === 0x53) return true;
+  // RIFF (WAV)
+  if (b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46) return true;
+  // fLaC
+  if (b0 === 0x66 && b1 === 0x4c && b2 === 0x61 && b3 === 0x43) return true;
+  // MP3 ID3 tag or MPEG frame sync
+  if (b0 === 0x49 && b1 === 0x44 && b2 === 0x33) return true;
+  if (b0 === 0xff && (b1 & 0xe0) === 0xe0) return true;
+  // MP4 / M4A ("ftyp" at offset 4)
+  if (bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return true;
+  return false;
+}
+
+function sanitizeFilename(rawName: string, fallback: string): string {
+  const base = rawName.split(/[\\/]/).pop() ?? fallback;
+  const clean = base.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120);
+  return clean || fallback;
+}
 
 export async function readForm(req: Request): Promise<FormData> {
   try {
@@ -103,10 +280,14 @@ export async function readForm(req: Request): Promise<FormData> {
 export async function readAudio(form: FormData, defaultName: string): Promise<[string, Uint8Array]> {
   const file = form.get("file");
   if (!file || typeof file === "string") throw invalid(["body", "file"], "Field required", "missing");
-  const name = (file.name || defaultName).toLowerCase();
+  const name = sanitizeFilename(file.name || defaultName, defaultName).toLowerCase();
   if (!AUDIO_TYPES.some((t) => name.endsWith(t))) {
     throw new HttpError(415, `unsupported audio type; use one of ${AUDIO_TYPES.join(", ")}`);
   }
   if (file.size > MAX_AUDIO_BYTES) throw new HttpError(413, "audio file is larger than 25 MB");
-  return [name, new Uint8Array(await file.arrayBuffer())];
+  const data = new Uint8Array(await file.arrayBuffer());
+  if (isDisguisedNonAudio(data) || (!skipKeyCheck() && data.length > 0 && !hasValidAudioSignature(data))) {
+    throw new HttpError(415, "uploaded file content does not match a valid audio container");
+  }
+  return [name, data];
 }

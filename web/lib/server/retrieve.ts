@@ -33,17 +33,28 @@ export function cleanText(text: string): string {
   return cpSlice(pyStrip(s), MAX_RAW_CHARS);
 }
 
+function safeHttpUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
 export function toSources(results: SearchResult[], { rank = true } = {}): Record<string, Source> {
   const sources: Record<string, Source> = {};
   let n = 0;
   // most credible kind of site first (stable: search order is kept within a tier); the judge reads S1 first
   const ordered = rank ? [...results].sort((a, b) => rankKey(a.url) - rankKey(b.url)) : results;
   for (const r of ordered) {
+    const safeUrl = safeHttpUrl(r.url);
+    if (!safeUrl) continue;
     const body = cleanText(r.raw_content ?? "") || cleanText(r.content ?? "");
     if (!body) continue;
     const sid = `S${++n}`;
     sources[sid] = {
-      sid, url: r.url, title: pyStrip(r.title ?? ""), snippet: cpSlice(pyStrip(r.content ?? ""), 500), raw_text: body,
+      sid, url: safeUrl, title: pyStrip(r.title ?? ""), snippet: cpSlice(pyStrip(r.content ?? ""), 500), raw_text: body,
     };
   }
   return sources;

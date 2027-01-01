@@ -7,7 +7,7 @@
 import { parseArgs } from "node:util";
 import { checkClaim } from "../lib/server/check";
 import { ChatClient } from "../lib/server/clients/llm";
-import { TavilyClient } from "../lib/server/clients/tavily";
+import { createSearchClient } from "../lib/server/clients/search";
 import { getSettings, keysConfigured, providers } from "../lib/server/config";
 import { extractClaims } from "../lib/server/extract";
 
@@ -30,11 +30,11 @@ async function main(): Promise<number> {
   }
   const s = getSettings();
   if (!keysConfigured(s)) {
-    console.error("Missing API keys: set OPENROUTER_API_KEY or NVIDIA_API_KEY, and TAVILY_API_KEY, in .env");
+    console.error("Missing API keys: set OPENROUTER_API_KEY or NVIDIA_API_KEY, plus PARALLEL_API_KEY, SERPER_API_KEY, JINA_API_KEY, or TAVILY_API_KEY in .env");
     return 2;
   }
   const llm = new ChatClient(providers(s));
-  const search = new TavilyClient(s.tavilyApiKey);
+  const search = createSearchClient(s);
   if (values.extract) {
     for (const c of await extractClaims(text, [], llm)) console.log(`[${c.type}] ${c.text}`);
     return 0;

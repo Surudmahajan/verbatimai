@@ -27,24 +27,45 @@ export function fileForm(name: string, bytes: string, extra: Record<string, stri
 
 export class Client {
   pending: Promise<unknown>[] = [];
+  cookieHeader = "";
   constructor(readonly deps: TestDeps = fakeDeps()) {
     setTestHooks(deps, (p) => this.pending.push(p));
   }
   close() {
     setTestHooks(undefined);
   }
+  private captureCookies(res: Response): Response {
+    const setCookie = res.headers.get("set-cookie");
+    if (setCookie) {
+      const m = /verbatim_sessions=([^;]+)/.exec(setCookie);
+      if (m) this.cookieHeader = `verbatim_sessions=${m[1]}`;
+    }
+    return res;
+  }
+  private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    return this.cookieHeader ? { cookie: this.cookieHeader, ...extra } : extra;
+  }
   health = () => health.GET();
-  createSession = (body: unknown = {}) => sessions.POST(jsonReq("/sessions", body), undefined);
-  listSessions = () => sessions.GET(new Request(BASE + "/sessions"), undefined);
-  getSession = (id: string) => session.GET(new Request(`${BASE}/sessions/${id}`), ctx(id));
-  transcript = (id: string, text: string) => transcript.POST(jsonReq(`/sessions/${id}/transcript`, { text }), ctx(id));
-  link = (id: string, url: string) => link.POST(jsonReq(`/sessions/${id}/link`, { url }), ctx(id));
-  arena = (body: unknown, headers: Record<string, string> = {}) => arena.POST(jsonReq("/arena", body, "POST", headers), undefined);
-  audio = (id: string, form: FormData) => audio.POST(new Request(`${BASE}/sessions/${id}/audio`, { method: "POST", body: form }), ctx(id));
-  chunk = (id: string, form: FormData, headers: Record<string, string> = {}) => chunk.POST(new Request(`${BASE}/sessions/${id}/live/chunk`, { method: "POST", body: form, headers }), ctx(id));
-  liveSegment = (id: string, body: unknown, headers: Record<string, string> = {}) => liveSegment.POST(jsonReq(`/sessions/${id}/live/segment`, body, "POST", headers), ctx(id));
-  finish = (id: string) => finish.POST(new Request(`${BASE}/sessions/${id}/live/finish`, { method: "POST" }), ctx(id));
-  events = (id: string, headers: Record<string, string> = {}) => events.GET(new Request(`${BASE}/sessions/${id}/events`, { headers }), ctx(id));
+  createSession = async (body: unknown = {}) =>
+    this.captureCookies(await sessions.POST(jsonReq("/sessions", body, "POST", this.authHeaders()), undefined));
+  listSessions = () => sessions.GET(new Request(BASE + "/sessions", { headers: this.authHeaders() }), undefined);
+  getSession = (id: string) => session.GET(new Request(`${BASE}/sessions/${id}`, { headers: this.authHeaders() }), ctx(id));
+  transcript = (id: string, text: string) =>
+    transcript.POST(jsonReq(`/sessions/${id}/transcript`, { text }, "POST", this.authHeaders()), ctx(id));
+  link = (id: string, url: string) =>
+    link.POST(jsonReq(`/sessions/${id}/link`, { url }, "POST", this.authHeaders()), ctx(id));
+  arena = async (body: unknown, headers: Record<string, string> = {}) =>
+    this.captureCookies(await arena.POST(jsonReq("/arena", body, "POST", this.authHeaders(headers)), undefined));
+  audio = (id: string, form: FormData) =>
+    audio.POST(new Request(`${BASE}/sessions/${id}/audio`, { method: "POST", body: form, headers: this.authHeaders() }), ctx(id));
+  chunk = (id: string, form: FormData, headers: Record<string, string> = {}) =>
+    chunk.POST(new Request(`${BASE}/sessions/${id}/live/chunk`, { method: "POST", body: form, headers: this.authHeaders(headers) }), ctx(id));
+  liveSegment = (id: string, body: unknown, headers: Record<string, string> = {}) =>
+    liveSegment.POST(jsonReq(`/sessions/${id}/live/segment`, body, "POST", this.authHeaders(headers)), ctx(id));
+  finish = (id: string) =>
+    finish.POST(new Request(`${BASE}/sessions/${id}/live/finish`, { method: "POST", headers: this.authHeaders() }), ctx(id));
+  events = (id: string, headers: Record<string, string> = {}) =>
+    events.GET(new Request(`${BASE}/sessions/${id}/events`, { headers: this.authHeaders(headers) }), ctx(id));
 
   async newSession(title = "t"): Promise<string> {
     return ((await (await this.createSession({ title })).json()) as { id: string }).id;

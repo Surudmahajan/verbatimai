@@ -11,6 +11,15 @@ import BorderGlow from "./BorderGlow";
 import GlassSurface from "./GlassSurface";
 import { SkeletonBlock, VerificationRing } from "./MotionPrimitives";
 
+function safeHref(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : "#";
+  } catch {
+    return "#";
+  }
+}
+
 export function Report({ id }: { id: string }) {
   const [s, setS] = useState<SessionView | null>(null);
   const [err, setErr] = useState("");
@@ -179,9 +188,9 @@ export function Report({ id }: { id: string }) {
                           {c.source.evidence}
                         </mark>
                         <a
-                          href={c.source.url}
+                          href={safeHref(c.source.url)}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="mt-1.5 block font-sans text-xs font-medium text-teal hover:text-forest hover:underline break-all transition-colors"
                         >
                           {c.source.title || c.source.url}

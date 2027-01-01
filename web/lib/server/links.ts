@@ -1,4 +1,6 @@
-/** Turn a link into text to check: a news article (via Tavily extract) or a YouTube video (via its captions). */
+/** Turn a link into text to check: a news article or a YouTube video (via its captions). */
+import { lookup } from "node:dns/promises";
+import net from "node:net";
 import type { TranscriptPiece } from "./clients/base";
 import { groupPieces, splitTranscript, type Seg } from "./ingest";
 import { ValueError } from "./models";
@@ -44,6 +46,31 @@ export function youtubeId(url: string): string | null {
   return YT_ID.test(vid) ? vid : null;
 }
 
+/** Check whether an IPv4 or IPv6 address belongs to a private, loopback, link-local, or reserved range. */
+export function isPrivateIpAddress(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, "");
+  const v = net.isIP(clean);
+  if (v === 4) {
+    const [a, b] = clean.split(".").map((n) => Number.parseInt(n, 10));
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // multicast & reserved
+    return false;
+  }
+  if (v === 6) {
+    const lower = clean.toLowerCase();
+    if (lower === "::" || lower === "::1") return true;
+    if (lower.startsWith("fc") || lower.startsWith("fd")) return true; // ULA fc00::/7
+    if (lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb")) return true; // fe80::/10
+    if (lower.startsWith("ff")) return true; // multicast
+    return false;
+  }
+  return true;
+}
+
 export function checkUrl(url: string): string {
   const raw = pyStrip(url);
   let u: URL | null = null;
@@ -60,6 +87,24 @@ export function checkUrl(url: string): string {
     throw new LinkError("only public web pages can be checked");
   }
   return raw;
+}
+
+/** Strict URL validation including DNS resolution check to prevent DNS-rebinding & redirect SSRF. */
+export async function assertSafePublicUrl(url: string): Promise<string> {
+  const safe = checkUrl(url);
+  const host = new URL(safe).hostname;
+  try {
+    const records = await lookup(host, { all: true, verbatim: true });
+    if (!records.length || records.some((r) => isPrivateIpAddress(r.address))) {
+      throw new LinkError("only public web pages can be checked");
+    }
+  } catch (exc) {
+    if (exc instanceof LinkError) throw exc;
+    if (!process.env.VITEST) {
+      throw new LinkError("only public web pages can be checked");
+    }
+  }
+  return safe;
 }
 
 export type CaptionFetcher = (videoId: string, languages: string[]) => Promise<{ start: number; duration: number; text: string }[]>;

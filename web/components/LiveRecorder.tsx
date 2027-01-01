@@ -4,8 +4,23 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 
 const CHUNK_SECONDS = 6;
-const TEXT_FLUSH_MS = 4500;
+const TEXT_FLUSH_MS = 3000;
+const CONTINUOUS_FLUSH_MS = 8500;
 const BAR_COUNT = 16;
+const SPEECH_LANG_STORAGE_KEY = "verbatim-speech-lang";
+
+const SPEECH_LANGUAGES: readonly { code: string; label: string }[] = [
+  { code: "en-US", label: "English (US)" },
+  { code: "en-IN", label: "English (India)" },
+  { code: "hi-IN", label: "Hindi (हिन्दी)" },
+  { code: "mr-IN", label: "Marathi (मराठी)" },
+  { code: "es-ES", label: "Spanish (Español)" },
+  { code: "fr-FR", label: "French (Français)" },
+  { code: "de-DE", label: "German (Deutsch)" },
+  { code: "pt-BR", label: "Portuguese" },
+  { code: "ar-SA", label: "Arabic (العربية)" },
+  { code: "ja-JP", label: "Japanese (日本語)" },
+];
 
 interface SpeechRecAlternative {
   transcript: string;
@@ -70,6 +85,7 @@ export function LiveRecorder({
   const [interim, setInterim] = useState("");
   const [lastSentText, setLastSentText] = useState("");
   const [error, setError] = useState("");
+  const [speechLang, setSpeechLang] = useState("en-US");
   const [levels, setLevels] = useState<number[]>(() => Array(BAR_COUNT).fill(0.12));
 
   const sessionIdRef = useRef<string | null>(id ?? null);
@@ -86,6 +102,9 @@ export function LiveRecorder({
   const clock = useRef<ReturnType<typeof setInterval> | null>(null);
   const cut = useRef<ReturnType<typeof setTimeout> | null>(null);
   const textFlushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const continuousFlushTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastSegmentAt = useRef(0);
+  const latestInterimRef = useRef("");
   const textBuffer = useRef<string[]>([]);
 
   useEffect(() => {
@@ -102,6 +121,17 @@ export function LiveRecorder({
   useEffect(() => {
     if (id) sessionIdRef.current = id;
   }, [id]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(SPEECH_LANG_STORAGE_KEY);
+      if (saved && SPEECH_LANGUAGES.some((l) => l.code === saved)) {
+        setSpeechLang(saved);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   function cleanupAudioGraph() {
     if (meterRaf.current) {
@@ -120,6 +150,7 @@ export function LiveRecorder({
       if (cut.current) clearTimeout(cut.current);
       if (clock.current) clearInterval(clock.current);
       if (textFlushTimer.current) clearTimeout(textFlushTimer.current);
+      if (continuousFlushTimer.current) clearInterval(continuousFlushTimer.current);
       try {
         speechRec.current?.stop();
       } catch {
@@ -140,12 +171,13 @@ export function LiveRecorder({
     const sid = sessionIdRef.current;
     const joined = textBuffer.current.join(" ").replace(/\s+/g, " ").trim();
     if (!sid || !joined) return;
-    if (!force && joined.length < 18 && !/[.!?]$/.test(joined)) {
+    if (!force && joined.length < 12 && !/[.!?]$/.test(joined)) {
       textFlushTimer.current = setTimeout(() => flushTextBuffer(true), TEXT_FLUSH_MS);
       return;
     }
     textBuffer.current = [];
     if (joined.length < 5) return;
+    lastSegmentAt.current = Date.now();
     const elapsed = Math.max(0, Math.round((Date.now() - startedAt.current) / 1000));
     setLastSentText(joined);
     const p = api
@@ -195,7 +227,7 @@ export function LiveRecorder({
       const sr = new Ctor();
       sr.continuous = true;
       sr.interimResults = true;
-      sr.lang = "en-US";
+      sr.lang = speechLang;
       sr.onresult = (event) => {
         let interimBuf = "";
         for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -213,6 +245,7 @@ export function LiveRecorder({
             interimBuf += (interimBuf ? " " : "") + txt;
           }
         }
+        latestInterimRef.current = interimBuf;
         setInterim(interimBuf);
       };
       sr.onerror = (ev) => {
@@ -304,12 +337,35 @@ export function LiveRecorder({
 
     stopping.current = false;
     startedAt.current = Date.now();
+    lastSegmentAt.current = Date.now();
+    latestInterimRef.current = "";
     setState("listening");
     clock.current = setInterval(() => setSeconds((n) => n + 1), 1000);
     startMeter(stream.current);
 
     // Run audio chunk upload if Whisper STT is active; always run SpeechRecognition for instant captions / browser-STT fallback
     startSpeechCaptions(!speechReady);
+    if (!speechReady) {
+      continuousFlushTimer.current = setInterval(() => {
+        if (stopping.current) return;
+        if (textBuffer.current.length > 0) {
+          flushTextBuffer(true);
+          return;
+        }
+        // If user keeps speaking continuously without pausing, cycle SpeechRecognition once a substantial phrase builds up.
+        if (
+          Date.now() - lastSegmentAt.current >= CONTINUOUS_FLUSH_MS &&
+          latestInterimRef.current.trim().length >= 26
+        ) {
+          lastSegmentAt.current = Date.now();
+          try {
+            speechRec.current?.stop();
+          } catch {
+            // ignore; onend restarts listening
+          }
+        }
+      }, 2500);
+    }
     if (speechReady) {
       recordAudioChunk();
     }
@@ -321,6 +377,7 @@ export function LiveRecorder({
     if (cut.current) clearTimeout(cut.current);
     if (clock.current) clearInterval(clock.current);
     if (textFlushTimer.current) clearTimeout(textFlushTimer.current);
+    if (continuousFlushTimer.current) clearInterval(continuousFlushTimer.current);
 
     try {
       speechRec.current?.stop();
@@ -414,12 +471,37 @@ export function LiveRecorder({
                 Live checking active
               </span>
             )}
+            <label className="ml-auto inline-flex items-center gap-1.5 text-xs text-soft">
+              <span className="sr-only">Speech recognition language</span>
+              <select
+                aria-label="Speech language"
+                value={speechLang}
+                disabled={listening || finishing || state === "starting"}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSpeechLang(next);
+                  try {
+                    window.localStorage.setItem(SPEECH_LANG_STORAGE_KEY, next);
+                  } catch {
+                    // ignore storage errors
+                  }
+                }}
+                className="arctic-input rounded-lg px-2 py-1 text-xs font-medium text-ink outline-none disabled:opacity-55 cursor-pointer"
+                title="Language spoken into the microphone (claims auto-normalize to English for checking)"
+              >
+                {SPEECH_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           <p className="mt-0.5 text-soft">
             {state === "idle" &&
               (speechReady
                 ? `Speak naturally — every ${CHUNK_SECONDS}s is transcribed and its factual claims are checked live.`
-                : "Speak naturally — your words are transcribed live and factual claims are checked in real time.")}
+                : "Speak naturally — phrases flush every ~8s and factual claims verify live below.")}
             {listening && `${sent} ${sent === 1 ? "segment" : "segments"} sent · Claims verify below as you keep talking.`}
             {finishing && "Checking the final spoken claims…"}
             {state === "done" && "All captured claims are checked below. Click the mic anytime to start another live check."}

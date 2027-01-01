@@ -81,6 +81,7 @@ export interface Health {
   speech_configured: boolean;
   llm_model: string;
   llm_providers: string[];
+  search_providers?: string[];
   stt_model: string;
   storage?: "memory" | "postgres";
   database?: "connected" | "in-memory" | "unreachable";

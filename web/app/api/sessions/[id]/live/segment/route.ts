@@ -1,4 +1,4 @@
-import { HttpError, handler, json, readJson, requireKeys, requireSession, str, type RouteCtx } from "@/lib/server/api";
+import { HttpError, handler, json, readJson, requireKeys, requireSession, requireSessionOwner, str, type RouteCtx } from "@/lib/server/api";
 import { background, getDeps } from "@/lib/server/deps";
 import { enforceRateLimit } from "@/lib/server/rateLimit";
 import { runLiveTextSegment } from "@/lib/server/run";
@@ -23,6 +23,7 @@ export const POST = handler(async (req: Request, { params }: RouteCtx) => {
   requireKeys();
   const store = getDeps().store;
   let row = await requireSession(id);
+  requireSessionOwner(req, id);
   if (row.status === "created" && (await store.claimStart(id, "live"))) {
     await store.setSession(id, { source_type: "live" });
     await store.emit(id, "status", { status: "live" });

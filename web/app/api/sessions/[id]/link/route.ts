@@ -1,6 +1,6 @@
-import { HttpError, handler, json, readJson, requireKeys, requireSession, startOnce, str, type RouteCtx } from "@/lib/server/api";
+import { HttpError, handler, json, readJson, requireKeys, requireSession, requireSessionOwner, startOnce, str, type RouteCtx } from "@/lib/server/api";
 import { background, getDeps } from "@/lib/server/deps";
-import { LinkError, checkUrl } from "@/lib/server/links";
+import { LinkError, assertSafePublicUrl } from "@/lib/server/links";
 import { enforceRateLimit } from "@/lib/server/rateLimit";
 import { runLink } from "@/lib/server/run";
 
@@ -13,9 +13,10 @@ export const POST = handler(async (req: Request, { params }: RouteCtx) => {
   const raw = str(await readJson(req), "url", { min: 8, max: 2000 });
   requireKeys();
   const row = await requireSession(id);
+  requireSessionOwner(req, id);
   let url: string;
   try {
-    url = checkUrl(raw);
+    url = await assertSafePublicUrl(raw);
   } catch (exc) {
     if (exc instanceof LinkError) throw new HttpError(422, exc.message);
     throw exc;

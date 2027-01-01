@@ -1,4 +1,4 @@
-import { HttpError, handler, json, readAudio, readForm, requireKeys, requireSession, requireSpeech, startOnce, type RouteCtx } from "@/lib/server/api";
+import { HttpError, handler, json, readAudio, readForm, requireKeys, requireSession, requireSessionOwner, requireSpeech, startOnce, type RouteCtx } from "@/lib/server/api";
 import { background, getDeps } from "@/lib/server/deps";
 import { enforceRateLimit } from "@/lib/server/rateLimit";
 import { runAudio } from "@/lib/server/run";
@@ -12,6 +12,7 @@ export const POST = handler(async (req: Request, { params }: RouteCtx) => {
   requireKeys();
   requireSpeech();
   const row = await requireSession(id);
+  requireSessionOwner(req, id);
   const [name, data] = await readAudio(form, "audio.webm");
   if (!data.length) throw new HttpError(400, "empty audio file");
   await enforceRateLimit(req, "run");

@@ -21,6 +21,15 @@ function host(url: string) {
   }
 }
 
+function safeHref(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : "#";
+  } catch {
+    return "#";
+  }
+}
+
 export function EvidencePanel({ claim, busy = false }: { claim: ClaimView | null; busy?: boolean }) {
   if (!claim)
     return (
@@ -170,9 +179,9 @@ export function EvidencePanel({ claim, busy = false }: { claim: ClaimView | null
                   </blockquote>
                   <figcaption className="border-t border-line bg-secondary-bg/45 px-5 py-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm">
                     <a
-                      href={src.url}
+                      href={safeHref(src.url)}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="font-medium text-forest hover:text-teal underline-offset-4 hover:underline truncate max-w-full transition-colors"
                     >
                       {src.title || host(src.url)}
@@ -221,7 +230,7 @@ export function EvidencePanel({ claim, busy = false }: { claim: ClaimView | null
                         <p className="font-serif text-[15px] leading-relaxed text-soft">
                           <mark className="hl text-ink">{c.sentence}</mark>
                         </p>
-                        <a href={c.url} target="_blank" rel="noreferrer" className="mt-1 flex items-center gap-2 text-xs text-soft hover:text-teal transition-colors">
+                        <a href={safeHref(c.url)} target="_blank" rel="noopener noreferrer" className="mt-1 flex items-center gap-2 text-xs text-soft hover:text-teal transition-colors">
                           {c.tier && TIER_LABEL[c.tier] && (
                             <span className="rounded border border-line-strong bg-sheet px-1.5 py-0.5 font-medium text-forest">
                               {TIER_LABEL[c.tier]}

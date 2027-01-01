@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getSettings, keysConfigured, providers, speechConfigured } from "@/lib/server/config";
+import { activeSearchProviderNames, getSettings, keysConfigured, providers, speechConfigured } from "@/lib/server/config";
 import { getDeps } from "@/lib/server/deps";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +24,7 @@ export async function GET() {
       speech_configured: speechConfigured(s),
       llm_model: ps.length ? ps[0].models[0] : "",
       llm_providers: ps.map((p) => p.name),
+      search_providers: activeSearchProviderNames(s),
       stt_model: speechConfigured(s) ? s.sttModel : "",
       storage: storeHealth.storage,
       database,
