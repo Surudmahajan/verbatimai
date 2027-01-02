@@ -31,6 +31,18 @@ export interface UsageRow {
   checks_count: number;
 }
 
+export interface AdminUserWithUsage {
+  user: UserRow;
+  usage: UsageRow;
+}
+
+export interface AdminOverview {
+  users: { total: number; admins: number; paid: number };
+  sessions: { total: number; live: number };
+  usage: { period_key: string; total_live_seconds: number; total_checks: number };
+  storage: "memory" | "postgres";
+}
+
 export interface SegmentRow {
   id: string;
   session_id: string;
@@ -131,11 +143,18 @@ export interface Store {
   getSessionRow(sessionId: string): Promise<SessionRow | null>;
   listSessions(limit?: number, userId?: string | null): Promise<SessionSummaryRow[]>;
 
-  upsertUser(user: { uid: string; email: string; name: string }): Promise<UserRow>;
+  upsertUser(user: { uid: string; email: string; name: string; promoteAdmin?: boolean }): Promise<UserRow>;
   getUser(uid: string): Promise<UserRow | null>;
   setUserPlan(uid: string, planTier: string): Promise<void>;
   getUsage(uid: string, periodKey?: string): Promise<UsageRow>;
   addUsage(uid: string, deltaSeconds: number, deltaChecks?: number, periodKey?: string): Promise<UsageRow>;
+  adminOverview(periodKey?: string): Promise<AdminOverview>;
+  adminListUsers(search?: string, limit?: number, periodKey?: string): Promise<AdminUserWithUsage[]>;
+  adminUpdateUser(
+    uid: string,
+    patch: { plan_tier?: string; role?: string; reset_usage?: boolean },
+    periodKey?: string,
+  ): Promise<AdminUserWithUsage | null>;
 
   addSegment(sessionId: string, idx: number, text: string, start_s?: number | null, end_s?: number | null, speaker?: string | null): Promise<SegmentRow>;
   /** Segments in order: live sessions continue the numbering and context from here. */

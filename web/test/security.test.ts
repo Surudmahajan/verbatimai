@@ -203,3 +203,78 @@ test("Next.js config enforces CSP, HSTS, COOP, and disables source maps / X-Powe
   expect(headerNames.has("X-Frame-Options")).toBe(true);
   expect(headerNames.has("X-Content-Type-Options")).toBe(true);
 });
+
+test("Admin RBAC: ADMIN_EMAILS promotes verified admin, blocks non-admins with 403, and allows Univo CORS PATCH", async () => {
+  client = new Client();
+  const adminOverview = await import("@/app/api/admin/overview/route");
+  const adminUsers = await import("@/app/api/admin/users/route");
+  const adminPatch = await import("@/app/api/admin/users/[uid]/route");
+
+  // Unauthenticated blocked with 401
+  const anonRes = await adminOverview.GET(new Request("http://test.local/api/admin/overview"), undefined);
+  expect(anonRes.status).toBe(401);
+
+  // Regular user gets 403
+  const regularRes = await adminOverview.GET(
+    new Request("http://test.local/api/admin/overview", {
+      headers: { authorization: "Bearer test-fb-regular" },
+    }),
+    undefined,
+  );
+  expect(regularRes.status).toBe(403);
+
+  // Configured ADMIN_EMAILS gets promoted on session creation and passes RBAC + Univo CORS
+  process.env.ADMIN_EMAILS = "boss-admin@univo.test";
+  process.env.UNIVO_APP_URL = "https://univosystems.vercel.app";
+
+  const ssoRes = await authSession.POST(
+    new Request("https://verbatim.example/api/auth/univo-session", {
+      method: "POST",
+      headers: {
+        host: "verbatim.example",
+        origin: "https://univosystems.vercel.app",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ id_token: "test-fb-boss-admin" }),
+    }),
+    undefined,
+  );
+  expect(ssoRes.status).toBe(200);
+  expect(ssoRes.headers.get("access-control-allow-origin")).toBe("https://univosystems.vercel.app");
+
+  const ovRes = await adminOverview.GET(
+    new Request("https://verbatim.example/api/admin/overview", {
+      headers: {
+        origin: "https://univosystems.vercel.app",
+        authorization: "Bearer test-fb-boss-admin",
+      },
+    }),
+    undefined,
+  );
+  expect(ovRes.status).toBe(200);
+
+  const listRes = await adminUsers.GET(
+    new Request("https://verbatim.example/api/admin/users", {
+      headers: { authorization: "Bearer test-fb-boss-admin" },
+    }),
+    undefined,
+  );
+  expect(listRes.status).toBe(200);
+
+  const patchRes = await adminPatch.PATCH(
+    new Request("https://verbatim.example/api/admin/users/uid-regular", {
+      method: "PATCH",
+      headers: {
+        host: "verbatim.example",
+        origin: "https://univosystems.vercel.app",
+        "content-type": "application/json",
+        authorization: "Bearer test-fb-boss-admin",
+      },
+      body: JSON.stringify({ plan_tier: "pro", reset_usage: true }),
+    }),
+    { params: Promise.resolve({ uid: "uid-regular" }) },
+  );
+  expect(patchRes.status).toBe(200);
+  const patched = (await patchRes.json()) as { user: { plan_tier: string } };
+  expect(patched.user.plan_tier).toBe("pro");
+});

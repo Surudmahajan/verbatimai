@@ -3,9 +3,9 @@ import type { GateResult, Judgment, Source } from "../models";
 import { fromVerdictRow, sortSources, verdictRow } from "./common";
 import {
   newId, nowIso,
-  type ClaimBundle, type ClaimRow, type Meta, type SegmentRow, type SessionPatch, type SessionRow,
-  type SessionSummaryRow, type SourceRow, type Store, type StoreHealth, type StoredEvent,
-  type UsageRow, type UserRow, type VerdictRow,
+  type AdminOverview, type AdminUserWithUsage, type ClaimBundle, type ClaimRow, type Meta, type SegmentRow,
+  type SessionPatch, type SessionRow, type SessionSummaryRow, type SourceRow, type Store, type StoreHealth,
+  type StoredEvent, type UsageRow, type UserRow, type VerdictRow,
 } from "./types";
 
 const clone = <T>(x: T): T => structuredClone(x);
@@ -68,12 +68,13 @@ export class MemoryStore implements Store {
       });
   }
 
-  async upsertUser(user: { uid: string; email: string; name: string }): Promise<UserRow> {
+  async upsertUser(user: { uid: string; email: string; name: string; promoteAdmin?: boolean }): Promise<UserRow> {
     const now = nowIso();
     const existing = this.users.get(user.uid);
     if (existing) {
       existing.email = user.email;
       existing.name = user.name || existing.name;
+      if (user.promoteAdmin) existing.role = "admin";
       existing.updated_at = now;
       return clone(existing);
     }
@@ -82,7 +83,7 @@ export class MemoryStore implements Store {
       email: user.email,
       name: user.name || user.email.split("@")[0] || "Builder",
       plan_tier: "free",
-      role: "user",
+      role: user.promoteAdmin ? "admin" : "user",
       created_at: now,
       updated_at: now,
     };
@@ -116,6 +117,67 @@ export class MemoryStore implements Store {
     cur.checks_count += Math.max(0, Math.round(deltaChecks));
     this.usage.set(key, cur);
     return clone(cur);
+  }
+
+  async adminOverview(periodKey = currentMonthKey()): Promise<AdminOverview> {
+    const users = [...this.users.values()];
+    const sessions = [...this.sessions.values()];
+    let totalLiveSeconds = 0;
+    let totalChecks = 0;
+    for (const u of this.usage.values()) {
+      if (u.period_key === periodKey) {
+        totalLiveSeconds += u.live_seconds_used;
+        totalChecks += u.checks_count;
+      }
+    }
+    return {
+      users: {
+        total: users.length,
+        admins: users.filter((u) => u.role === "admin").length,
+        paid: users.filter((u) => u.plan_tier !== "free").length,
+      },
+      sessions: {
+        total: sessions.length,
+        live: sessions.filter((s) => s.status === "live" || s.status === "running").length,
+      },
+      usage: { period_key: periodKey, total_live_seconds: totalLiveSeconds, total_checks: totalChecks },
+      storage: "memory",
+    };
+  }
+
+  async adminListUsers(search = "", limit = 100, periodKey = currentMonthKey()): Promise<AdminUserWithUsage[]> {
+    const q = search.trim().toLowerCase();
+    return [...this.users.values()]
+      .filter((u) => !q || u.email.toLowerCase().includes(q) || u.name.toLowerCase().includes(q) || u.uid.toLowerCase().includes(q))
+      .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+      .slice(0, limit)
+      .map((u) => {
+        const usage = this.usage.get(`${u.uid}:${periodKey}`) ?? {
+          uid: u.uid,
+          period_key: periodKey,
+          live_seconds_used: 0,
+          checks_count: 0,
+        };
+        return { user: clone(u), usage: clone(usage) };
+      });
+  }
+
+  async adminUpdateUser(
+    uid: string,
+    patch: { plan_tier?: string; role?: string; reset_usage?: boolean },
+    periodKey = currentMonthKey(),
+  ): Promise<AdminUserWithUsage | null> {
+    const u = this.users.get(uid);
+    if (!u) return null;
+    if (patch.plan_tier) u.plan_tier = patch.plan_tier;
+    if (patch.role) u.role = patch.role;
+    u.updated_at = nowIso();
+    const usageKey = `${uid}:${periodKey}`;
+    if (patch.reset_usage) {
+      this.usage.set(usageKey, { uid, period_key: periodKey, live_seconds_used: 0, checks_count: 0 });
+    }
+    const usage = this.usage.get(usageKey) ?? { uid, period_key: periodKey, live_seconds_used: 0, checks_count: 0 };
+    return { user: clone(u), usage: clone(usage) };
   }
 
   async addSegment(sessionId: string, idx: number, text: string, start_s: number | null = null, end_s: number | null = null, speaker: string | null = null) {

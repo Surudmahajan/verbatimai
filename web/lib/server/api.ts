@@ -1,7 +1,7 @@
 /** Route helpers: CSRF origin check, session ownership cookies (anti-IDOR), upload validation, and safe error formatting. */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
-import { getSettings, keysConfigured, speechConfigured } from "./config";
+import { getSettings, isAdminEmail, keysConfigured, speechConfigured } from "./config";
 import { getDeps, skipKeyCheck } from "./deps";
 import { verifyFirebaseIdToken } from "./firebase";
 import type { SessionRow, UserRow } from "./store/types";
@@ -65,13 +65,24 @@ function expectedHosts(req: Request): Set<string> {
   return hosts;
 }
 
+function isTrustedUnivoOrigin(originHeader: string | null): boolean {
+  const origin = (originHeader ?? "").trim().replace(/\/$/, "");
+  if (!origin) return false;
+  const allowed = new Set<string>(["http://localhost:5173", "http://127.0.0.1:5173"]);
+  for (const envOrigin of [process.env.UNIVO_APP_URL, process.env.SITE_URL]) {
+    if (envOrigin?.trim()) allowed.add(envOrigin.trim().replace(/\/$/, ""));
+  }
+  return allowed.has(origin);
+}
+
 /** Block cross-site POST/PUT/PATCH/DELETE requests from untrusted browser origins (CSRF). */
-export function verifySameOrigin(req: Request): void {
+export function verifySameOrigin(req: Request, allowUnivoOrigin = false): void {
   if (SAFE_METHODS.has(req.method.toUpperCase())) return;
   const origin = req.headers.get("origin");
   const referer = req.headers.get("referer");
   const source = origin || referer;
   if (!source) return;
+  if (allowUnivoOrigin && isTrustedUnivoOrigin(origin || source)) return;
   let sourceHost: string;
   try {
     sourceHost = new URL(source).host.toLowerCase();
@@ -177,7 +188,12 @@ export async function resolveAuthUser(req: Request): Promise<AuthUser | null> {
     if (!token) throw new HttpError(401, "Missing Bearer token.");
     try {
       const fb = await verifyFirebaseIdToken(token);
-      const user = await getDeps().store.upsertUser({ uid: fb.uid, email: fb.email, name: fb.name });
+      const user = await getDeps().store.upsertUser({
+        uid: fb.uid,
+        email: fb.email,
+        name: fb.name,
+        promoteAdmin: isAdminEmail(fb.email, fb.emailVerified),
+      });
       return { uid: user.uid, email: user.email, name: user.name };
     } catch {
       throw new HttpError(401, "Invalid or expired Firebase authentication token.");
@@ -194,6 +210,19 @@ export async function requireAuth(req: Request): Promise<AuthUser> {
     throw new HttpError(401, "Sign in required. Authenticate with Univo / Google to continue.");
   }
   return user;
+}
+
+export async function requireAdmin(req: Request): Promise<UserRow> {
+  const auth = await requireAuth(req);
+  const store = getDeps().store;
+  let row = await store.getUser(auth.uid);
+  if (!row) {
+    row = await store.upsertUser({ uid: auth.uid, email: auth.email, name: auth.name });
+  }
+  if (row.role !== "admin") {
+    throw new HttpError(403, "Administrator access required.");
+  }
+  return row;
 }
 
 export function setAuthSessionCookie(req: Request, res: NextResponse, user: AuthUser): NextResponse {
@@ -232,15 +261,10 @@ export async function enforceAndRecordUsage(
 
 export function trustedUnivoCorsHeaders(req: Request): HeadersInit {
   const origin = (req.headers.get("origin") ?? "").trim().replace(/\/$/, "");
-  if (!origin) return {};
-  const allowed = new Set<string>(["http://localhost:5173", "http://127.0.0.1:5173"]);
-  for (const envOrigin of [process.env.UNIVO_APP_URL, process.env.SITE_URL]) {
-    if (envOrigin?.trim()) allowed.add(envOrigin.trim().replace(/\/$/, ""));
-  }
-  if (!allowed.has(origin)) return {};
+  if (!origin || !isTrustedUnivoOrigin(origin)) return {};
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
     "Access-Control-Allow-Credentials": "true",
     Vary: "Origin",
@@ -264,15 +288,18 @@ export function jsonWithSessionCookie(req: Request, sessionId: string, body: unk
 }
 
 /** Wrap a handler: checks same-origin CSRF, turns HttpError into {"detail": ...}; anything else is a plain 500. */
-export function handler<C>(fn: (req: Request, ctx: C) => Promise<Response>) {
+export function handler<C>(fn: (req: Request, ctx: C) => Promise<Response>, opts?: { allowUnivoOrigin?: boolean }) {
   return async (req: Request, ctx: C): Promise<Response> => {
+    const cors = opts?.allowUnivoOrigin ? trustedUnivoCorsHeaders(req) : undefined;
     try {
-      verifySameOrigin(req);
+      verifySameOrigin(req, Boolean(opts?.allowUnivoOrigin));
       return await fn(req, ctx);
     } catch (exc) {
-      if (exc instanceof HttpError) return json({ detail: exc.detail }, exc.status, exc.headers);
+      if (exc instanceof HttpError) {
+        return json({ detail: exc.detail }, exc.status, { ...cors, ...exc.headers });
+      }
       console.error(exc);
-      return json({ detail: "Internal Server Error" }, 500);
+      return json({ detail: "Internal Server Error" }, 500, cors);
     }
   };
 }

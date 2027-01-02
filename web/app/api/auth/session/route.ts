@@ -7,6 +7,7 @@ import {
   setAuthSessionCookie,
   trustedUnivoCorsHeaders,
 } from "@/lib/server/api";
+import { isAdminEmail } from "@/lib/server/config";
 import { getDeps } from "@/lib/server/deps";
 import { firebaseServerConfigured, verifyFirebaseIdToken } from "@/lib/server/firebase";
 
@@ -42,7 +43,12 @@ export const POST = handler(async (req: Request) => {
   }
 
   const store = getDeps().store;
-  const userRow = await store.upsertUser({ uid: fb.uid, email: fb.email, name: fb.name });
+  const userRow = await store.upsertUser({
+    uid: fb.uid,
+    email: fb.email,
+    name: fb.name,
+    promoteAdmin: isAdminEmail(fb.email, fb.emailVerified),
+  });
   const usage = await store.getUsage(userRow.uid);
   const limitSeconds = liveAllowanceSeconds(userRow.plan_tier, userRow.role);
 
@@ -66,4 +72,4 @@ export const POST = handler(async (req: Request) => {
     { status: 200, headers: trustedUnivoCorsHeaders(req) },
   );
   return setAuthSessionCookie(req, res, { uid: userRow.uid, email: userRow.email, name: userRow.name });
-});
+}, { allowUnivoOrigin: true });

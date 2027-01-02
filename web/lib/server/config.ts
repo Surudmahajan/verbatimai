@@ -77,6 +77,17 @@ export const searchConfigured = (s: Settings) =>
 export const keysConfigured = (s: Settings) => Boolean((s.openrouterApiKey || s.nvidiaApiKey) && searchConfigured(s));
 export const speechConfigured = (s: Settings) => Boolean(s.sttBaseUrl && s.sttApiKey && s.sttModel);
 
+/** Check whether a Firebase-verified email is listed in ADMIN_EMAILS. */
+export function isAdminEmail(email: string, emailVerified = false): boolean {
+  if (!emailVerified || !email) return false;
+  const normalized = email.trim().toLowerCase();
+  const configured = (process.env.ADMIN_EMAILS ?? "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return configured.includes(normalized);
+}
+
 export function activeSearchProviderNames(s: Settings): string[] {
   const configured = new Set<string>();
   if (s.parallelApiKey) configured.add("Parallel");

@@ -5,9 +5,9 @@ import type { Corroboration, GateResult, Judgment, Source } from "../models";
 import { fromVerdictRow, sortSources, verdictRow } from "./common";
 import {
   newId, nowIso,
-  type ClaimBundle, type ClaimRow, type Meta, type SegmentRow, type SessionPatch, type SessionRow,
-  type SessionSummaryRow, type SourceRow, type Store, type StoreHealth, type StoredEvent,
-  type UsageRow, type UserRow, type VerdictRow,
+  type AdminOverview, type AdminUserWithUsage, type ClaimBundle, type ClaimRow, type Meta, type SegmentRow,
+  type SessionPatch, type SessionRow, type SessionSummaryRow, type SourceRow, type Store, type StoreHealth,
+  type StoredEvent, type UsageRow, type UserRow, type VerdictRow,
 } from "./types";
 
 const currentMonthKey = () => new Date().toISOString().slice(0, 7);
@@ -184,15 +184,20 @@ export class PostgresStore implements Store {
     return rows as unknown as SessionSummaryRow[];
   }
 
-  async upsertUser(user: { uid: string; email: string; name: string }): Promise<UserRow> {
+  async upsertUser(user: { uid: string; email: string; name: string; promoteAdmin?: boolean }): Promise<UserRow> {
     const now = nowIso();
     const fallbackName = user.name || user.email.split("@")[0] || "Builder";
+    const initialRole = user.promoteAdmin ? "admin" : "user";
     const rows = await this.q(
       `INSERT INTO users (uid, email, name, plan_tier, role, created_at, updated_at)
-       VALUES ($1, $2, $3, 'free', 'user', $4, $4)
-       ON CONFLICT (uid) DO UPDATE SET email = EXCLUDED.email, name = COALESCE(NULLIF(EXCLUDED.name, ''), users.name), updated_at = EXCLUDED.updated_at
+       VALUES ($1, $2, $3, 'free', $4, $5, $5)
+       ON CONFLICT (uid) DO UPDATE SET
+         email = EXCLUDED.email,
+         name = COALESCE(NULLIF(EXCLUDED.name, ''), users.name),
+         role = CASE WHEN $6 THEN 'admin' ELSE users.role END,
+         updated_at = EXCLUDED.updated_at
        RETURNING uid, email, name, plan_tier, role, created_at, updated_at`,
-      [user.uid, user.email, fallbackName, now],
+      [user.uid, user.email, fallbackName, initialRole, now, Boolean(user.promoteAdmin)],
     );
     return rows[0] as unknown as UserRow;
   }
@@ -238,6 +243,104 @@ export class PostgresStore implements Store {
       live_seconds_used: Number(rows[0].live_seconds_used),
       checks_count: Number(rows[0].checks_count),
     };
+  }
+
+  async adminOverview(periodKey = currentMonthKey()): Promise<AdminOverview> {
+    const [uRow] = await this.q(
+      `SELECT COUNT(*)::int AS total,
+              COALESCE(SUM(CASE WHEN role='admin' THEN 1 ELSE 0 END), 0)::int AS admins,
+              COALESCE(SUM(CASE WHEN plan_tier <> 'free' THEN 1 ELSE 0 END), 0)::int AS paid
+       FROM users`,
+    );
+    const [sRow] = await this.q(
+      `SELECT COUNT(*)::int AS total,
+              COALESCE(SUM(CASE WHEN status IN ('live','running') THEN 1 ELSE 0 END), 0)::int AS live
+       FROM sessions`,
+    );
+    const [mRow] = await this.q(
+      `SELECT COALESCE(SUM(live_seconds_used), 0)::int AS sec,
+              COALESCE(SUM(checks_count), 0)::int AS checks
+       FROM user_usage WHERE period_key=$1`,
+      [periodKey],
+    );
+    return {
+      users: { total: Number(uRow?.total ?? 0), admins: Number(uRow?.admins ?? 0), paid: Number(uRow?.paid ?? 0) },
+      sessions: { total: Number(sRow?.total ?? 0), live: Number(sRow?.live ?? 0) },
+      usage: { period_key: periodKey, total_live_seconds: Number(mRow?.sec ?? 0), total_checks: Number(mRow?.checks ?? 0) },
+      storage: "postgres",
+    };
+  }
+
+  async adminListUsers(search = "", limit = 100, periodKey = currentMonthKey()): Promise<AdminUserWithUsage[]> {
+    const q = search.trim().toLowerCase();
+    const params: unknown[] = q ? [periodKey, `%${q}%`, limit] : [periodKey, limit];
+    const where = q ? "WHERE LOWER(u.email) LIKE $2 OR LOWER(u.name) LIKE $2 OR LOWER(u.uid) LIKE $2" : "";
+    const limitParam = q ? "$3" : "$2";
+    const rows = await this.q(
+      `SELECT u.uid, u.email, u.name, u.plan_tier, u.role, u.created_at, u.updated_at,
+              COALESCE(g.live_seconds_used, 0)::int AS live_seconds_used,
+              COALESCE(g.checks_count, 0)::int AS checks_count
+       FROM users u
+       LEFT JOIN user_usage g ON g.uid = u.uid AND g.period_key = $1
+       ${where}
+       ORDER BY u.created_at DESC
+       LIMIT ${limitParam}`,
+      params,
+    );
+    return rows.map((r) => ({
+      user: {
+        uid: String(r.uid),
+        email: String(r.email),
+        name: String(r.name),
+        plan_tier: String(r.plan_tier),
+        role: String(r.role),
+        created_at: String(r.created_at),
+        updated_at: String(r.updated_at),
+      },
+      usage: {
+        uid: String(r.uid),
+        period_key: periodKey,
+        live_seconds_used: Number(r.live_seconds_used ?? 0),
+        checks_count: Number(r.checks_count ?? 0),
+      },
+    }));
+  }
+
+  async adminUpdateUser(
+    uid: string,
+    patch: { plan_tier?: string; role?: string; reset_usage?: boolean },
+    periodKey = currentMonthKey(),
+  ): Promise<AdminUserWithUsage | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [uid];
+    if (patch.plan_tier) {
+      params.push(patch.plan_tier);
+      sets.push(`plan_tier=$${params.length}`);
+    }
+    if (patch.role) {
+      params.push(patch.role);
+      sets.push(`role=$${params.length}`);
+    }
+    params.push(nowIso());
+    sets.push(`updated_at=$${params.length}`);
+
+    const updatedUsers = await this.q(
+      `UPDATE users SET ${sets.join(", ")} WHERE uid=$1
+       RETURNING uid, email, name, plan_tier, role, created_at, updated_at`,
+      params,
+    );
+    if (!updatedUsers.length) return null;
+
+    if (patch.reset_usage) {
+      await this.q(
+        `INSERT INTO user_usage (uid, period_key, live_seconds_used, checks_count)
+         VALUES ($1, $2, 0, 0)
+         ON CONFLICT (uid, period_key) DO UPDATE SET live_seconds_used = 0, checks_count = 0`,
+        [uid, periodKey],
+      );
+    }
+    const usage = await this.getUsage(uid, periodKey);
+    return { user: updatedUsers[0] as unknown as UserRow, usage };
   }
 
   async addSegment(sessionId: string, idx: number, text: string, start_s: number | null = null, end_s: number | null = null, speaker: string | null = null) {
