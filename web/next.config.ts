@@ -30,7 +30,6 @@ const SECURITY_HEADERS = [
 // A live dashboard: pages are client-rendered from the built-in API (app/api), so no caching features are needed.
 const nextConfig: NextConfig = {
   output: "standalone",
-  serverExternalPackages: ["firebase-admin"],
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
   async headers() {
