@@ -65,7 +65,9 @@ export function LiveCheckFeed({ id }: { id: string }) {
           <span>
             {segments.length === 0
               ? "Listening for your first factual claim…"
-              : "Extracting claims and searching live web evidence…"}
+              : status === "live"
+                ? "Listening & checking spoken facts live (say a specific number, date, or fact)…"
+                : "Extracting claims and searching live web evidence…"}
           </span>
         </div>
       ) : (

@@ -21,7 +21,9 @@ function upsert<T extends { id: string }>(list: T[], item: T): T[] {
   return next;
 }
 
-/** Loads the session, then follows its SSE stream. Events replay from the start, so upserts keep state exact. */
+const TERMINAL_STATUSES = new Set(["done", "error"]);
+
+/** Loads the session, then follows its SSE stream with a lightweight fallback sync so UI never freezes if SSE drops. */
 export function useLiveSession(id: string): LiveState {
   const [state, setState] = useState<LiveState>({
     session: null, segments: [], claims: [], status: "loading", error: "", connected: false,
@@ -29,11 +31,18 @@ export function useLiveSession(id: string): LiveState {
 
   useEffect(() => {
     let es: EventSource | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
     let cancelled = false;
+    let isTerminal = false;
 
     const reload = () =>
       api.session(id).then((s) => {
         if (cancelled) return;
+        isTerminal = TERMINAL_STATUSES.has(s.status);
+        if (isTerminal && pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
         setState((st) => ({ ...st, session: s, segments: s.segments, claims: s.claims, status: s.status, error: s.error || "" }));
         return s;
       });
@@ -52,9 +61,18 @@ export function useLiveSession(id: string): LiveState {
     firstLoad()
       .then((s) => {
         if (cancelled || !s) return;
+        if (TERMINAL_STATUSES.has(s.status)) return;
+
+        pollTimer = setInterval(() => {
+          if (!cancelled && !isTerminal) void reload().catch(() => undefined);
+        }, 2500);
+
         es = new EventSource(api.eventsUrl(id));
         es.onopen = () => setState((st) => ({ ...st, connected: true }));
-        es.onerror = () => setState((st) => ({ ...st, connected: false }));
+        es.onerror = () => {
+          setState((st) => ({ ...st, connected: false }));
+          if (!cancelled && !isTerminal) void reload().catch(() => undefined);
+        };
         const handle = (e: MessageEvent) => {
           const ev = JSON.parse(e.data) as StreamEvent;
           setState((st) => {
@@ -67,8 +85,10 @@ export function useLiveSession(id: string): LiveState {
               case "status":
                 return { ...st, status: String(ev.data.status) };
               case "done":
+                isTerminal = true;
                 return { ...st, status: "done" };
               case "error":
+                isTerminal = true;
                 return { ...st, status: "error", error: String(ev.data.error ?? "pipeline failed") };
               case "segment_error":
                 return { ...st, error: st.error || String(ev.data.error ?? "claim extraction failed") };
@@ -77,6 +97,11 @@ export function useLiveSession(id: string): LiveState {
             }
           });
           if (ev.type === "done" || ev.type === "error") {
+            isTerminal = true;
+            if (pollTimer) {
+              clearInterval(pollTimer);
+              pollTimer = null;
+            }
             es?.close();
             setState((st) => ({ ...st, connected: false }));
             void reload();
@@ -88,6 +113,7 @@ export function useLiveSession(id: string): LiveState {
 
     return () => {
       cancelled = true;
+      if (pollTimer) clearInterval(pollTimer);
       es?.close();
     };
   }, [id]);

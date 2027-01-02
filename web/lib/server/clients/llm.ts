@@ -40,6 +40,7 @@ export class ChatClient implements LLMClient {
   readonly providers: Provider[];
   private exhausted = new Set<string>();
   private noJsonMode = new Set<string>(); // models that reject response_format
+  private noThinkingFlag = new Set<string>(); // models that reject chat_template_kwargs
   lastModel = "";
 
   constructor(providers: Provider[], private retry: Partial<RetryOptions> = {}) {
@@ -50,30 +51,45 @@ export class ChatClient implements LLMClient {
     return this.providers.length ? `${this.providers[0].name}: ${this.providers[0].models[0]}` : "none";
   }
 
-  private body(model: string, messages: Message[], temperature: number, jsonMode: boolean) {
-    const body: Record<string, unknown> = { model, messages, temperature };
+  private body(p: Provider, model: string, messages: Message[], temperature: number, jsonMode: boolean, disableThinking: boolean) {
+    const body: Record<string, unknown> = { model, messages, temperature, max_tokens: 900 };
     if (jsonMode) body.response_format = { type: "json_object" };
     if (model.includes("gpt-oss")) body.reasoning_effort = "low";
+    if (disableThinking && p.base_url.includes("integrate.api.nvidia.com")) {
+      body.chat_template_kwargs = { enable_thinking: false };
+    }
     return body;
   }
 
   private async post(p: Provider, model: string, messages: Message[], temperature: number): Promise<Response> {
     const key = `${p.name}\u0000${model}`;
     const headers = { Authorization: `Bearer ${p.api_key}`, "Content-Type": "application/json", ...p.extra_headers };
-    const opts = { timeoutMs: 18_000, retries: 0, fastFail429: true, ...this.retry, service: `${p.name} chat (${model})` };
-    const jsonMode = !this.noJsonMode.has(key);
-    const send = (json: boolean) =>
+    const opts = { timeoutMs: 12_000, retries: 0, fastFail429: true, ...this.retry, service: `${p.name} chat (${model})` };
+    let jsonMode = !this.noJsonMode.has(key);
+    let disableThinking = !this.noThinkingFlag.has(key);
+    const send = () =>
       requestWithRetry(`${p.base_url}/chat/completions`, {
-        method: "POST", headers, body: JSON.stringify(this.body(model, messages, temperature, json)),
+        method: "POST", headers, body: JSON.stringify(this.body(p, model, messages, temperature, jsonMode, disableThinking)),
       }, opts);
     try {
-      return await send(jsonMode);
+      return await send();
     } catch (exc) {
       if (exc instanceof RateLimitedError) throw exc;
       const msg = String((exc as Error).message);
-      if (!(exc instanceof ExternalAPIError && jsonMode && msg.includes("HTTP 400") && msg.includes("response_format"))) throw exc;
-      this.noJsonMode.add(key); // this model has no JSON mode: ask again in plain text
-      return send(false);
+      if (!(exc instanceof ExternalAPIError && msg.includes("HTTP 400"))) throw exc;
+      let retryClean = false;
+      if (disableThinking && (msg.includes("chat_template_kwargs") || msg.includes("enable_thinking"))) {
+        this.noThinkingFlag.add(key);
+        disableThinking = false;
+        retryClean = true;
+      }
+      if (jsonMode && msg.includes("response_format")) {
+        this.noJsonMode.add(key); // this model has no JSON mode: ask again in plain text
+        jsonMode = false;
+        retryClean = true;
+      }
+      if (!retryClean) throw exc;
+      return send();
     }
   }
 
