@@ -1,4 +1,3 @@
 {
-  "web_url": "http://localhost:3000",
-  "note": "Set web_url to your deployed Vercel Verbatim URL before running build_installer.ps1"
+  "web_url": "https://verbatimaiunivo.vercel.app"
 }

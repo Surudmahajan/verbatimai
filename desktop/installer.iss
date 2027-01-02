@@ -4,7 +4,7 @@
 #define MyAppName "Verbatim"
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "Univo Ecosystem"
-#define MyAppURL "https://github.com/Surudmahajan/verbatimai"
+#define MyAppURL "https://verbatimaiunivo.vercel.app"
 #define MyAppExeName "Verbatim.exe"
 
 [Setup]

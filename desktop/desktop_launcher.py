@@ -15,7 +15,7 @@ import webbrowser
 from urllib.parse import urlparse
 
 
-DEFAULT_VERBATIM_URL = "http://localhost:3000"
+DEFAULT_VERBATIM_URL = "https://verbatimaiunivo.vercel.app"
 
 
 def _desktop_dir() -> Path:
