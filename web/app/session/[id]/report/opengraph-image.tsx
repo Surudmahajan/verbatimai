@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { ImageResponse } from "next/og";
 import { fetchSession, summarize } from "@/lib/serverSession";
 
@@ -5,11 +7,22 @@ export const alt = "Verbatim Arena fact-check report";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
+function loadLogoDataUri(): string | null {
+  try {
+    const file = path.join(process.cwd(), "public", "verbatim-logo.png");
+    if (!existsSync(file)) return null;
+    return `data:image/png;base64,${readFileSync(file).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
 // The share card: the heading and three verdict counts, in the app's evidence-sheet colours.
 export default async function Image({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const s = await fetchSession(id);
   const m = s ? summarize(s) : null;
+  const logoUri = loadLogoDataUri();
   const cells: [string, number, string][] = m
     ? [
         ["Supported", m.supported, "#17734a"],
@@ -20,7 +33,8 @@ export default async function Image({ params }: { params: Promise<{ id: string }
   return new ImageResponse(
     (
       <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", background: "#f5f6f8", padding: 64, color: "#18202e" }}>
-        <div style={{ display: "flex", fontSize: 30, color: "#4a5468" }}>
+        <div style={{ display: "flex", alignItems: "center", fontSize: 30, color: "#4a5468" }}>
+          {logoUri && <img src={logoUri} width={34} height={34} alt="" style={{ marginRight: 14 }} />}
           <span style={{ fontStyle: "italic", marginRight: 10 }}>Verbatim</span>
           <span style={{ fontWeight: 700 }}>Arena</span>
           <span style={{ marginLeft: 24 }}>fact-check report</span>

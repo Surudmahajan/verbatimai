@@ -59,10 +59,7 @@ export function SiteHeader() {
               aria-hidden
               className="grid size-8 place-items-center rounded-lg border border-sage/55 bg-sheet shadow-xs transition-transform duration-200 group-hover:scale-105"
             >
-              <svg viewBox="0 0 24 24" className="size-4 text-forest" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M5 7V5h4M19 7V5h-4M5 17v2h4M19 17v2h-4" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M8.5 12.2l2.3 2.3 4.7-4.8" stroke="#526F70" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <img src="/verbatim-logo.png" alt="" width={22} height={22} className="size-5.5 object-contain" />
             </span>
             <span className="flex items-baseline gap-1.5">
               <span className="font-serif italic text-[19px] text-forest">Verbatim</span>

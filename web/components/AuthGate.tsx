@@ -28,6 +28,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
   return (
     <div className="mx-auto max-w-md px-5 py-16 sm:py-24">
       <div className="rounded-2xl border border-line bg-sheet p-6 sm:p-8 shadow-sm space-y-5 text-center">
+        <div className="mx-auto grid size-12 place-items-center rounded-2xl border border-sage/60 bg-paper shadow-xs">
+          <img src="/verbatim-logo.png" alt="Verbatim logo" width={30} height={30} className="size-7.5 object-contain" />
+        </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-sage/60 bg-paper px-3 py-0.5 text-[11px] font-medium text-forest">
           Univo Single Sign-On
         </span>

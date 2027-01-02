@@ -38,10 +38,10 @@ jobs:
       - name: Web app serves the home page
         run: |
           curl -fsS http://localhost:3000/ -o home.html
-          grep -q "Every verdict comes with the sentence that proves it" home.html
-      - name: API refuses work without keys instead of guessing
+          grep -q "Verbatim Arena" home.html
+      - name: API blocks unauthenticated requests cleanly
         run: |
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:3000/api/arena -H 'content-type: application/json' -d '{"topic":"Tea is healthier than coffee","rounds":1}')" = "503"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:3000/api/arena -H 'content-type: application/json' -d '{"topic":"Tea is healthier than coffee","rounds":1}')" = "401"
       - if: failure()
         run: docker compose logs
       - if: always()

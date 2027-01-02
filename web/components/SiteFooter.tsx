@@ -1,6 +1,5 @@
 "use client";
 
-import { ShieldCheck } from "lucide-react";
 import { useRef } from "react";
 import { LiquidGlassWordmarkFooter } from "@/components/ui/liquid-glass-wordmark-footer";
 
@@ -62,7 +61,7 @@ export function SiteFooter() {
           wordmark="Verbatim"
           brand="Verbatim Arena"
           brandHref="/"
-          brandIcon={<ShieldCheck className="size-5 text-forest" />}
+          brandIcon={<img src="/verbatim-logo.png" alt="" width={20} height={20} className="size-5 object-contain" />}
           title="Every verdict anchored in proof."
           description="Highlighted words were found in the source by code, not by the AI."
           theme="light"
