@@ -139,11 +139,10 @@ test("rate limiting blocks excessive runs per IP and allows other IPs", async ()
   const r2 = await transcriptPost(
     new Request("http://test.local/api/sessions/" + sid + "/transcript", {
       method: "POST",
-      headers: {
+      headers: client.authHeaders({
         "content-type": "application/json",
         "x-real-ip": "203.0.113.10",
-        cookie: client.cookieHeader,
-      },
+      }),
       body: JSON.stringify({ text: "Mars has two moons, as we all know." }),
     }),
     { params: Promise.resolve({ id: sid }) },

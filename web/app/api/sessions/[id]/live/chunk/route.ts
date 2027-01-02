@@ -1,4 +1,4 @@
-import { HttpError, handler, json, readAudio, readForm, requireKeys, requireSession, requireSessionOwner, requireSpeech, type RouteCtx } from "@/lib/server/api";
+import { HttpError, enforceAndRecordUsage, handler, json, readAudio, readForm, requireAuth, requireKeys, requireSession, requireSessionOwner, requireSpeech, type RouteCtx } from "@/lib/server/api";
 import { background, getDeps } from "@/lib/server/deps";
 import { enforceRateLimit } from "@/lib/server/rateLimit";
 import { runLiveChunk } from "@/lib/server/run";
@@ -22,6 +22,7 @@ function offset(form: FormData): number {
 
 /** One short, complete audio file from a live recording. The first chunk starts the session. */
 export const POST = handler(async (req: Request, { params }: RouteCtx) => {
+  const user = await requireAuth(req);
   const { id } = await params;
   const form = await readForm(req);
   const offsetS = offset(form);
@@ -29,7 +30,7 @@ export const POST = handler(async (req: Request, { params }: RouteCtx) => {
   requireSpeech();
   const store = getDeps().store;
   let row = await requireSession(id);
-  requireSessionOwner(req, id);
+  requireSessionOwner(req, id, row, user);
   if (row.status === "created" && (await store.claimStart(id, "live"))) {
     await store.setSession(id, { source_type: "live" });
     await store.emit(id, "status", { status: "live" });
@@ -43,6 +44,7 @@ export const POST = handler(async (req: Request, { params }: RouteCtx) => {
   if (data.length) {
     // a silent or empty chunk is fine: nothing to check
     await enforceRateLimit(req, "chunk", id);
+    await enforceAndRecordUsage(user, 10, 1);
     await store.livePending(id, 1);
     background(() => runLiveChunk(getDeps(), id, name, data, offsetS));
   }

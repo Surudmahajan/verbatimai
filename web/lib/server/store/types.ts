@@ -11,6 +11,24 @@ export interface SessionRow {
   error: string | null;
   meta: Meta;
   created_at: string;
+  user_id?: string | null;
+}
+
+export interface UserRow {
+  uid: string;
+  email: string;
+  name: string;
+  plan_tier: string;
+  role: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UsageRow {
+  uid: string;
+  period_key: string;
+  live_seconds_used: number;
+  checks_count: number;
 }
 
 export interface SegmentRow {
@@ -106,12 +124,18 @@ export interface SessionPatch {
 }
 
 export interface Store {
-  createSession(title: string, sourceType?: string, meta?: Meta): Promise<string>;
+  createSession(title: string, sourceType?: string, meta?: Meta, userId?: string | null): Promise<string>;
   /** Atomically move a session from "created" to "queued". False if it was not "created". */
   claimStart(sessionId: string, status?: string): Promise<boolean>;
   setSession(sessionId: string, patch: SessionPatch): Promise<void>;
   getSessionRow(sessionId: string): Promise<SessionRow | null>;
-  listSessions(limit?: number): Promise<SessionSummaryRow[]>;
+  listSessions(limit?: number, userId?: string | null): Promise<SessionSummaryRow[]>;
+
+  upsertUser(user: { uid: string; email: string; name: string }): Promise<UserRow>;
+  getUser(uid: string): Promise<UserRow | null>;
+  setUserPlan(uid: string, planTier: string): Promise<void>;
+  getUsage(uid: string, periodKey?: string): Promise<UsageRow>;
+  addUsage(uid: string, deltaSeconds: number, deltaChecks?: number, periodKey?: string): Promise<UsageRow>;
 
   addSegment(sessionId: string, idx: number, text: string, start_s?: number | null, end_s?: number | null, speaker?: string | null): Promise<SegmentRow>;
   /** Segments in order: live sessions continue the numbering and context from here. */

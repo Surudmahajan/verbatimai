@@ -52,5 +52,7 @@ export function claimView({ claim: c, verdict: v, source: s }: ClaimBundle): Rec
 }
 
 export function sessionView(b: { session: SessionRow; segments: SegmentRow[]; claims: ClaimBundle[] }) {
-  return { ...b.session, segments: b.segments, claims: b.claims.map(claimView) };
+  const { user_id: _uid, ...pub } = b.session;
+  void _uid;
+  return { ...pub, segments: b.segments, claims: b.claims.map(claimView) };
 }

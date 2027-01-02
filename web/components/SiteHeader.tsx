@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { useAuth } from "./AuthContext";
 import BorderGlow from "./BorderGlow";
 import GlassSurface from "./GlassSurface";
 import GooeyNav, { type GooeyNavItem } from "./GooeyNav";
@@ -17,6 +18,7 @@ const NAV_ITEMS: (GooeyNavItem & { match: (p: string) => boolean })[] = [
 ];
 
 export function SiteHeader() {
+  const { user, usage, signOutUser } = useAuth();
   const pathname = usePathname() || "/";
   const [gateOpen, setGateOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -105,6 +107,26 @@ export function SiteHeader() {
                 How the gate works
               </button>
             </GlassSurface>
+
+            {user && (
+              <div className="inline-flex items-center gap-2 rounded-full border border-line bg-sheet/85 pl-3 pr-1.5 py-1 text-xs">
+                <span className="max-w-[140px] truncate font-medium text-ink" title={user.email}>
+                  {user.name}
+                </span>
+                {usage && usage.live_mins_limit !== null && (
+                  <span className="font-mono text-[10.5px] text-soft">
+                    {usage.live_mins_used}/{usage.live_mins_limit}m
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="rounded-full border border-line bg-paper px-2.5 py-0.5 text-[11px] font-medium text-soft hover:text-ink transition-colors cursor-pointer"
+                >
+                  Sign out
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="relative md:hidden">
@@ -166,6 +188,22 @@ export function SiteHeader() {
                   >
                     How the gate works
                   </button>
+                  {user && (
+                    <>
+                      <div className="my-1 border-t border-line" />
+                      <div className="px-3 py-1.5 text-xs text-soft truncate">{user.email}</div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          void signOutUser();
+                        }}
+                        className="w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-bad transition-colors hover:bg-paper"
+                      >
+                        Sign out
+                      </button>
+                    </>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>

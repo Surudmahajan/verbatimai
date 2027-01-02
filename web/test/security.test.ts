@@ -1,4 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
+import * as authSession from "@/app/api/auth/session/route";
+import * as authMe from "@/app/api/auth/me/route";
 import * as sessions from "@/app/api/sessions/route";
 import * as transcript from "@/app/api/sessions/[id]/transcript/route";
 import * as link from "@/app/api/sessions/[id]/link/route";
@@ -21,22 +23,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("IDOR: unowned callers cannot list or mutate another user's session, while public view works", async () => {
+test("Auth & IDOR: unauthenticated requests get 401, attackers get 403, while view-only report stays 200", async () => {
   client = new Client();
   const sid = await client.newSession("Private Talk");
 
-  // Attacker without owner cookie cannot enumerate sessions
-  const listRes = await sessions.GET(new Request("http://test.local/api/sessions"), undefined);
-  expect(await listRes.json()).toEqual([]);
+  // Unauthenticated caller gets 401 on protected routes (no anonymous access)
+  const anonList = await sessions.GET(new Request("http://test.local/api/sessions"), undefined);
+  expect(anonList.status).toBe(401);
+  const anonCreate = await sessions.POST(
+    new Request("http://test.local/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "Anon" }) }),
+    undefined,
+  );
+  expect(anonCreate.status).toBe(401);
 
-  // Owner cookie lists own session
+  // Authenticated owner lists own session
   const ownListRes = await client.listSessions();
   expect(((await ownListRes.json()) as { id: string }[]).some((s) => s.id === sid)).toBe(true);
 
-  // Attacker with no cookie or forged cookie gets 403 on all mutating session endpoints
-  const attackerHeaders = { "content-type": "application/json", cookie: `verbatim_sessions=${sid}.forgedmac` };
-  const ctx = { params: Promise.resolve({ id: sid }) };
+  // Second authenticated user (attacker) cannot see or mutate owner's session
+  const attackerHeaders = {
+    "content-type": "application/json",
+    authorization: "Bearer test-fb-attacker",
+    cookie: `verbatim_sessions=${sid}.forgedmac`,
+  };
+  const attackerList = await sessions.GET(new Request("http://test.local/api/sessions", { headers: attackerHeaders }), undefined);
+  expect(attackerList.status).toBe(200);
+  expect(await attackerList.json()).toEqual([]);
 
+  const ctx = { params: Promise.resolve({ id: sid }) };
   expect(
     (await transcript.POST(new Request(`http://test.local/api/sessions/${sid}/transcript`, { method: "POST", headers: attackerHeaders, body: JSON.stringify({ text: "Mars has two moons." }) }), ctx)).status,
   ).toBe(403);
@@ -50,8 +64,9 @@ test("IDOR: unowned callers cannot list or mutate another user's session, while 
     (await finish.POST(new Request(`http://test.local/api/sessions/${sid}/live/finish`, { method: "POST", headers: attackerHeaders }), ctx)).status,
   ).toBe(403);
 
-  // View-only share endpoint stays intentionally readable by unguessable session id
-  const viewRes = await client.getSession(sid);
+  // View-only share endpoint stays readable without sign-in
+  const { GET: sessionGet } = await import("@/app/api/sessions/[id]/route");
+  const viewRes = await sessionGet(new Request(`http://test.local/api/sessions/${sid}`), ctx);
   expect(viewRes.status).toBe(200);
 });
 
@@ -61,11 +76,11 @@ test("CSRF: cross-site Origin POST is rejected with 403 while same-origin passes
   const crossSite = await sessions.POST(
     new Request("https://verbatim.example/api/sessions", {
       method: "POST",
-      headers: {
+      headers: client.authHeaders({
         host: "verbatim.example",
         origin: "https://attacker.evil",
         "content-type": "application/json",
-      },
+      }),
       body: JSON.stringify({ title: "CSRF Test" }),
     }),
     undefined,
@@ -75,11 +90,11 @@ test("CSRF: cross-site Origin POST is rejected with 403 while same-origin passes
   const sameOrigin = await sessions.POST(
     new Request("https://verbatim.example/api/sessions", {
       method: "POST",
-      headers: {
+      headers: client.authHeaders({
         host: "verbatim.example",
         origin: "https://verbatim.example",
         "content-type": "application/json",
-      },
+      }),
       body: JSON.stringify({ title: "Same Origin OK" }),
     }),
     undefined,
@@ -137,12 +152,44 @@ test("JSON body size guard rejects payloads above 256 KB with 413", async () => 
   const res = await sessions.POST(
     new Request("http://test.local/api/sessions", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: client.authHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({ title: big }),
     }),
     undefined,
   );
   expect(res.status).toBe(413);
+});
+
+test("Firebase Auth session cookie + free tier live-minute quota enforcement", async () => {
+  client = new Client();
+  const authRes = await authSession.POST(
+    new Request("http://test.local/api/auth/session", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id_token: "test-fb-quota-user" }),
+    }),
+    undefined,
+  );
+  expect(authRes.status).toBe(200);
+  const setCookie = authRes.headers.get("set-cookie") ?? "";
+  expect(setCookie).toContain("verbatim_auth=");
+  const authCookie = setCookie.match(/verbatim_auth=([^;]+)/)?.[0] ?? "";
+
+  const meRes = await authMe.GET(
+    new Request("http://test.local/api/auth/me", { headers: { cookie: authCookie } }),
+    undefined,
+  );
+  expect(meRes.status).toBe(200);
+  const meBody = (await meRes.json()) as { user: { uid: string }; usage: { live_mins_limit: number } };
+  expect(meBody.user.uid).toBe("uid-quota-user");
+  expect(meBody.usage.live_mins_limit).toBe(30);
+
+  // Exhaust free 30-min (1800s) allowance and confirm live segment rejects with 429
+  await client.deps.store.addUsage("uid-quota-user", 1800, 1);
+  client.authToken = "test-fb-quota-user";
+  const sid = await client.newSession("Quota Cap");
+  const overRes = await client.liveSegment(sid, { text: "Mars has two moons.", offset_s: 0 });
+  expect(overRes.status).toBe(429);
 });
 
 test("Next.js config enforces CSP, HSTS, COOP, and disables source maps / X-Powered-By", async () => {

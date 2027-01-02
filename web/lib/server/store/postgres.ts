@@ -6,8 +6,11 @@ import { fromVerdictRow, sortSources, verdictRow } from "./common";
 import {
   newId, nowIso,
   type ClaimBundle, type ClaimRow, type Meta, type SegmentRow, type SessionPatch, type SessionRow,
-  type SessionSummaryRow, type SourceRow, type Store, type StoreHealth, type StoredEvent, type VerdictRow,
+  type SessionSummaryRow, type SourceRow, type Store, type StoreHealth, type StoredEvent,
+  type UsageRow, type UserRow, type VerdictRow,
 } from "./types";
+
+const currentMonthKey = () => new Date().toISOString().slice(0, 7);
 
 // One statement, run under an advisory lock: when several cold starts hit a new database at once, plain
 // CREATE TABLE IF NOT EXISTS can race and fail with a duplicate-key error.
@@ -15,7 +18,14 @@ const SCHEMA = `DO $$ BEGIN
   PERFORM pg_advisory_xact_lock(727274);
   CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, title TEXT, source_type TEXT, status TEXT, error TEXT, meta JSONB NOT NULL DEFAULT '{}',
-    created_at TEXT, n BIGSERIAL, event_seq INT NOT NULL DEFAULT 0, live_pending INT NOT NULL DEFAULT 0);
+    created_at TEXT, user_id TEXT, n BIGSERIAL, event_seq INT NOT NULL DEFAULT 0, live_pending INT NOT NULL DEFAULT 0);
+  ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_id TEXT;
+  CREATE TABLE IF NOT EXISTS users (
+    uid TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, plan_tier TEXT NOT NULL DEFAULT 'free',
+    role TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS user_usage (
+    uid TEXT NOT NULL, period_key TEXT NOT NULL, live_seconds_used INT NOT NULL DEFAULT 0,
+    checks_count INT NOT NULL DEFAULT 0, PRIMARY KEY (uid, period_key));
   CREATE TABLE IF NOT EXISTS segments (
     id TEXT PRIMARY KEY, session_id TEXT, idx INT, start_s DOUBLE PRECISION, end_s DOUBLE PRECISION, speaker TEXT, text TEXT);
   CREATE TABLE IF NOT EXISTS claims (
@@ -34,6 +44,7 @@ const SCHEMA = `DO $$ BEGIN
   CREATE TABLE IF NOT EXISTS rate_limits (
     key TEXT PRIMARY KEY, count INT NOT NULL, reset_at BIGINT NOT NULL);
   CREATE INDEX IF NOT EXISTS ix_sessions_created ON sessions(created_at DESC, n DESC);
+  CREATE INDEX IF NOT EXISTS ix_sessions_user ON sessions(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS ix_segments_session ON segments(session_id, idx);
   CREATE INDEX IF NOT EXISTS ix_claims_session ON claims(session_id, created_at);
   CREATE INDEX IF NOT EXISTS ix_claims_session_order ON claims(session_id, created_at, n);
@@ -47,6 +58,8 @@ const SCHEMA = `DO $$ BEGIN
   ALTER TABLE claim_cache ENABLE ROW LEVEL SECURITY;
   ALTER TABLE events ENABLE ROW LEVEL SECURITY;
   ALTER TABLE rate_limits ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE user_usage ENABLE ROW LEVEL SECURITY;
 END $$`;
 
 const POLL_MS = 400;
@@ -126,10 +139,10 @@ export class PostgresStore implements Store {
     return this.run(text, params);
   }
 
-  async createSession(title: string, sourceType = "transcript", meta: Meta = {}) {
+  async createSession(title: string, sourceType = "transcript", meta: Meta = {}, userId: string | null = null) {
     const id = newId();
-    await this.q("INSERT INTO sessions (id, title, source_type, status, error, meta, created_at) VALUES ($1,$2,$3,'created',NULL,$4,$5)",
-      [id, title, sourceType, JSON.stringify(meta), nowIso()]);
+    await this.q("INSERT INTO sessions (id, title, source_type, status, error, meta, created_at, user_id) VALUES ($1,$2,$3,'created',NULL,$4,$5,$6)",
+      [id, title, sourceType, JSON.stringify(meta), nowIso(), userId]);
     return id;
   }
 
@@ -153,19 +166,78 @@ export class PostgresStore implements Store {
   }
 
   async getSessionRow(sessionId: string) {
-    const rows = await this.q("SELECT id, title, source_type, status, error, meta, created_at FROM sessions WHERE id=$1", [sessionId]);
+    const rows = await this.q("SELECT id, title, source_type, status, error, meta, created_at, user_id FROM sessions WHERE id=$1", [sessionId]);
     return rows.length ? (rows[0] as unknown as SessionRow) : null;
   }
 
-  async listSessions(limit = 50) {
+  async listSessions(limit = 50, userId?: string | null) {
+    const whereClause = userId === undefined ? "" : "WHERE s.user_id = $2";
+    const params: unknown[] = userId === undefined ? [limit] : [limit, userId];
     const rows = await this.q(
       `SELECT s.id, s.title, s.source_type, s.status, s.created_at,
               COUNT(c.id)::int AS n_claims,
               COALESCE(SUM(CASE WHEN v.final_verdict='SUPPORTED' THEN 1 ELSE 0 END), 0)::int AS n_supported,
               COALESCE(SUM(CASE WHEN v.final_verdict='CONTRADICTED' THEN 1 ELSE 0 END), 0)::int AS n_contradicted
        FROM sessions s LEFT JOIN claims c ON c.session_id=s.id LEFT JOIN verdicts v ON v.claim_id=c.id
-       GROUP BY s.id ORDER BY s.created_at DESC, s.n DESC LIMIT $1`, [limit]);
+       ${whereClause}
+       GROUP BY s.id ORDER BY s.created_at DESC, s.n DESC LIMIT $1`, params);
     return rows as unknown as SessionSummaryRow[];
+  }
+
+  async upsertUser(user: { uid: string; email: string; name: string }): Promise<UserRow> {
+    const now = nowIso();
+    const fallbackName = user.name || user.email.split("@")[0] || "Builder";
+    const rows = await this.q(
+      `INSERT INTO users (uid, email, name, plan_tier, role, created_at, updated_at)
+       VALUES ($1, $2, $3, 'free', 'user', $4, $4)
+       ON CONFLICT (uid) DO UPDATE SET email = EXCLUDED.email, name = COALESCE(NULLIF(EXCLUDED.name, ''), users.name), updated_at = EXCLUDED.updated_at
+       RETURNING uid, email, name, plan_tier, role, created_at, updated_at`,
+      [user.uid, user.email, fallbackName, now],
+    );
+    return rows[0] as unknown as UserRow;
+  }
+
+  async getUser(uid: string): Promise<UserRow | null> {
+    const rows = await this.q("SELECT uid, email, name, plan_tier, role, created_at, updated_at FROM users WHERE uid=$1", [uid]);
+    return rows.length ? (rows[0] as unknown as UserRow) : null;
+  }
+
+  async setUserPlan(uid: string, planTier: string): Promise<void> {
+    await this.q("UPDATE users SET plan_tier=$2, updated_at=$3 WHERE uid=$1", [uid, planTier, nowIso()]);
+  }
+
+  async getUsage(uid: string, periodKey = currentMonthKey()): Promise<UsageRow> {
+    const rows = await this.q(
+      "SELECT uid, period_key, live_seconds_used, checks_count FROM user_usage WHERE uid=$1 AND period_key=$2",
+      [uid, periodKey],
+    );
+    if (!rows.length) return { uid, period_key: periodKey, live_seconds_used: 0, checks_count: 0 };
+    return {
+      uid: String(rows[0].uid),
+      period_key: String(rows[0].period_key),
+      live_seconds_used: Number(rows[0].live_seconds_used),
+      checks_count: Number(rows[0].checks_count),
+    };
+  }
+
+  async addUsage(uid: string, deltaSeconds: number, deltaChecks = 1, periodKey = currentMonthKey()): Promise<UsageRow> {
+    const sec = Math.max(0, Math.round(deltaSeconds));
+    const chk = Math.max(0, Math.round(deltaChecks));
+    const rows = await this.q(
+      `INSERT INTO user_usage (uid, period_key, live_seconds_used, checks_count)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (uid, period_key) DO UPDATE SET
+         live_seconds_used = user_usage.live_seconds_used + EXCLUDED.live_seconds_used,
+         checks_count = user_usage.checks_count + EXCLUDED.checks_count
+       RETURNING uid, period_key, live_seconds_used, checks_count`,
+      [uid, periodKey, sec, chk],
+    );
+    return {
+      uid: String(rows[0].uid),
+      period_key: String(rows[0].period_key),
+      live_seconds_used: Number(rows[0].live_seconds_used),
+      checks_count: Number(rows[0].checks_count),
+    };
   }
 
   async addSegment(sessionId: string, idx: number, text: string, start_s: number | null = null, end_s: number | null = null, speaker: string | null = null) {

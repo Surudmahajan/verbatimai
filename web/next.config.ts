@@ -1,12 +1,14 @@
 import type { NextConfig } from "next";
 
+const isDev = process.env.NODE_ENV === "development";
 const CSP = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://apis.google.com https://accounts.google.com`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: https:",
   "font-src 'self' data:",
-  "connect-src 'self'",
+  "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com",
+  "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
   "media-src 'self' blob:",
   "frame-ancestors 'none'",
   "object-src 'none'",
@@ -28,6 +30,7 @@ const SECURITY_HEADERS = [
 // A live dashboard: pages are client-rendered from the built-in API (app/api), so no caching features are needed.
 const nextConfig: NextConfig = {
   output: "standalone",
+  serverExternalPackages: ["firebase-admin"],
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
   async headers() {

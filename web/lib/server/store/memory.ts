@@ -4,10 +4,12 @@ import { fromVerdictRow, sortSources, verdictRow } from "./common";
 import {
   newId, nowIso,
   type ClaimBundle, type ClaimRow, type Meta, type SegmentRow, type SessionPatch, type SessionRow,
-  type SessionSummaryRow, type SourceRow, type Store, type StoreHealth, type StoredEvent, type VerdictRow,
+  type SessionSummaryRow, type SourceRow, type Store, type StoreHealth, type StoredEvent,
+  type UsageRow, type UserRow, type VerdictRow,
 } from "./types";
 
 const clone = <T>(x: T): T => structuredClone(x);
+const currentMonthKey = () => new Date().toISOString().slice(0, 7);
 
 export class MemoryStore implements Store {
   private sessions = new Map<string, SessionRow & { n: number; pending: number }>();
@@ -19,11 +21,13 @@ export class MemoryStore implements Store {
   private events = new Map<string, StoredEvent[]>();
   private waiters = new Map<string, Set<() => void>>();
   private rateLimits = new Map<string, { count: number; resetAt: number }>();
+  private users = new Map<string, UserRow>();
+  private usage = new Map<string, UsageRow>();
   private counter = 0;
 
-  async createSession(title: string, sourceType = "transcript", meta: Meta = {}): Promise<string> {
+  async createSession(title: string, sourceType = "transcript", meta: Meta = {}, userId: string | null = null): Promise<string> {
     const id = newId();
-    this.sessions.set(id, { id, title, source_type: sourceType, status: "created", error: null, meta: clone(meta), created_at: nowIso(), n: ++this.counter, pending: 0 });
+    this.sessions.set(id, { id, title, source_type: sourceType, status: "created", error: null, meta: clone(meta), created_at: nowIso(), user_id: userId, n: ++this.counter, pending: 0 });
     return id;
   }
 
@@ -51,8 +55,9 @@ export class MemoryStore implements Store {
     return clone(row);
   }
 
-  async listSessions(limit = 50): Promise<SessionSummaryRow[]> {
+  async listSessions(limit = 50, userId?: string | null): Promise<SessionSummaryRow[]> {
     return [...this.sessions.values()]
+      .filter((s) => (userId === undefined ? true : s.user_id === userId))
       .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : b.n - a.n))
       .slice(0, limit)
       .map((s) => {
@@ -61,6 +66,56 @@ export class MemoryStore implements Store {
         return { id: s.id, title: s.title, source_type: s.source_type, status: s.status, created_at: s.created_at,
           n_claims: cs.length, n_supported: fv("SUPPORTED"), n_contradicted: fv("CONTRADICTED") };
       });
+  }
+
+  async upsertUser(user: { uid: string; email: string; name: string }): Promise<UserRow> {
+    const now = nowIso();
+    const existing = this.users.get(user.uid);
+    if (existing) {
+      existing.email = user.email;
+      existing.name = user.name || existing.name;
+      existing.updated_at = now;
+      return clone(existing);
+    }
+    const created: UserRow = {
+      uid: user.uid,
+      email: user.email,
+      name: user.name || user.email.split("@")[0] || "Builder",
+      plan_tier: "free",
+      role: "user",
+      created_at: now,
+      updated_at: now,
+    };
+    this.users.set(user.uid, created);
+    return clone(created);
+  }
+
+  async getUser(uid: string): Promise<UserRow | null> {
+    const u = this.users.get(uid);
+    return u ? clone(u) : null;
+  }
+
+  async setUserPlan(uid: string, planTier: string): Promise<void> {
+    const u = this.users.get(uid);
+    if (u) {
+      u.plan_tier = planTier;
+      u.updated_at = nowIso();
+    }
+  }
+
+  async getUsage(uid: string, periodKey = currentMonthKey()): Promise<UsageRow> {
+    const key = `${uid}:${periodKey}`;
+    const u = this.usage.get(key);
+    return u ? clone(u) : { uid, period_key: periodKey, live_seconds_used: 0, checks_count: 0 };
+  }
+
+  async addUsage(uid: string, deltaSeconds: number, deltaChecks = 1, periodKey = currentMonthKey()): Promise<UsageRow> {
+    const key = `${uid}:${periodKey}`;
+    const cur = this.usage.get(key) ?? { uid, period_key: periodKey, live_seconds_used: 0, checks_count: 0 };
+    cur.live_seconds_used += Math.max(0, Math.round(deltaSeconds));
+    cur.checks_count += Math.max(0, Math.round(deltaChecks));
+    this.usage.set(key, cur);
+    return clone(cur);
   }
 
   async addSegment(sessionId: string, idx: number, text: string, start_s: number | null = null, end_s: number | null = null, speaker: string | null = null) {

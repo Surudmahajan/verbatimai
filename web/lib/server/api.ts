@@ -3,13 +3,31 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSettings, keysConfigured, speechConfigured } from "./config";
 import { getDeps, skipKeyCheck } from "./deps";
-import type { SessionRow } from "./store/types";
+import { verifyFirebaseIdToken } from "./firebase";
+import type { SessionRow, UserRow } from "./store/types";
 import { cpLen } from "./text";
 
 const OWNER_COOKIE = "verbatim_sessions";
+const AUTH_COOKIE = "verbatim_auth";
 const MAX_OWNED_COOKIES = 25;
 const MAX_JSON_BYTES = 256 * 1024;
+const AUTH_TTL_MS = 5 * 24 * 3600 * 1000;
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+export interface AuthUser {
+  uid: string;
+  email: string;
+  name: string;
+}
+
+export function liveAllowanceSeconds(planTier: string, role = "user"): number | null {
+  if (role === "admin") return null;
+  const t = (planTier || "free").trim().toLowerCase();
+  if (t === "exempt") return null;
+  if (t === "pro") return 500 * 60;
+  if (t === "max" || t === "enterprise") return 2_500 * 60;
+  return 30 * 60;
+}
 
 const gSecret = globalThis as unknown as { __verbatimCookieSecret?: string };
 function sessionSecret(): string {
@@ -112,10 +130,121 @@ export function verifiedSessionIds(req: Request): Set<string> {
   return ids;
 }
 
-export function requireSessionOwner(req: Request, sessionId: string): void {
+export function requireSessionOwner(req: Request, sessionId: string, row?: SessionRow | null, user?: AuthUser | null): void {
+  if (row?.user_id) {
+    if (user?.uid && row.user_id === user.uid) return;
+    if (verifiedSessionIds(req).has(sessionId)) return;
+    throw new HttpError(403, "Forbidden: you do not own this session.");
+  }
   if (!verifiedSessionIds(req).has(sessionId)) {
     throw new HttpError(403, "Forbidden: you do not own this session.");
   }
+}
+
+function signAuthCookieValue(user: AuthUser): string {
+  const payload = Buffer.from(JSON.stringify({ ...user, exp: Date.now() + AUTH_TTL_MS }), "utf8").toString("base64url");
+  const mac = createHmac("sha256", sessionSecret()).update(`auth:${payload}`).digest("base64url");
+  return `${payload}.${mac}`;
+}
+
+function verifyAuthCookieValue(raw: string): AuthUser | null {
+  const dot = raw.indexOf(".");
+  if (dot <= 0) return null;
+  const payload = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  const expected = createHmac("sha256", sessionSecret()).update(`auth:${payload}`).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+      uid?: string;
+      email?: string;
+      name?: string;
+      exp?: number;
+    };
+    if (!parsed.uid || !parsed.email || typeof parsed.exp !== "number" || parsed.exp < Date.now()) return null;
+    return { uid: parsed.uid, email: parsed.email, name: parsed.name || parsed.email.split("@")[0] || "Builder" };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveAuthUser(req: Request): Promise<AuthUser | null> {
+  const authHeader = req.headers.get("authorization") ?? "";
+  if (authHeader.toLowerCase().startsWith("bearer ")) {
+    const token = authHeader.slice(7).trim();
+    if (!token) throw new HttpError(401, "Missing Bearer token.");
+    try {
+      const fb = await verifyFirebaseIdToken(token);
+      const user = await getDeps().store.upsertUser({ uid: fb.uid, email: fb.email, name: fb.name });
+      return { uid: user.uid, email: user.email, name: user.name };
+    } catch {
+      throw new HttpError(401, "Invalid or expired Firebase authentication token.");
+    }
+  }
+  const cookieVal = parseCookieValue(req.headers.get("cookie"), AUTH_COOKIE);
+  if (!cookieVal) return null;
+  return verifyAuthCookieValue(cookieVal);
+}
+
+export async function requireAuth(req: Request): Promise<AuthUser> {
+  const user = await resolveAuthUser(req);
+  if (!user) {
+    throw new HttpError(401, "Sign in required. Authenticate with Univo / Google to continue.");
+  }
+  return user;
+}
+
+export function setAuthSessionCookie(req: Request, res: NextResponse, user: AuthUser): NextResponse {
+  const isHttps = req.headers.get("x-forwarded-proto") === "https" || process.env.VERCEL === "1";
+  res.cookies.set(AUTH_COOKIE, signAuthCookieValue(user), {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isHttps,
+    path: "/",
+    maxAge: Math.floor(AUTH_TTL_MS / 1000),
+  });
+  return res;
+}
+
+export function clearAuthSessionCookie(res: NextResponse): NextResponse {
+  res.cookies.delete(AUTH_COOKIE);
+  return res;
+}
+
+export async function enforceAndRecordUsage(
+  user: AuthUser,
+  liveSecondsDelta = 0,
+  checksDelta = 1,
+): Promise<{ user: UserRow; limitSeconds: number | null; usedSeconds: number }> {
+  const store = getDeps().store;
+  const row = await store.upsertUser(user);
+  const limitSeconds = liveAllowanceSeconds(row.plan_tier, row.role);
+  const current = await store.getUsage(row.uid);
+  if (limitSeconds !== null && liveSecondsDelta > 0 && current.live_seconds_used + liveSecondsDelta > limitSeconds) {
+    const mins = Math.round(limitSeconds / 60);
+    throw new HttpError(429, `Monthly Verbatim live check allowance reached (${mins} mins/mo on ${row.plan_tier} tier). Upgrade on Univo to continue.`);
+  }
+  const updated = await store.addUsage(row.uid, liveSecondsDelta, checksDelta);
+  return { user: row, limitSeconds, usedSeconds: updated.live_seconds_used };
+}
+
+export function trustedUnivoCorsHeaders(req: Request): HeadersInit {
+  const origin = (req.headers.get("origin") ?? "").trim().replace(/\/$/, "");
+  if (!origin) return {};
+  const allowed = new Set<string>(["http://localhost:5173", "http://127.0.0.1:5173"]);
+  for (const envOrigin of [process.env.UNIVO_APP_URL, process.env.SITE_URL]) {
+    if (envOrigin?.trim()) allowed.add(envOrigin.trim().replace(/\/$/, ""));
+  }
+  if (!allowed.has(origin)) return {};
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Allow-Credentials": "true",
+    Vary: "Origin",
+  };
 }
 
 export function jsonWithSessionCookie(req: Request, sessionId: string, body: unknown, status = 201): NextResponse {

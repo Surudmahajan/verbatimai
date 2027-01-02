@@ -3,6 +3,7 @@
 import { motion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { AuthGate } from "@/components/AuthGate";
 import BorderGlow from "@/components/BorderGlow";
 import GlassSurface from "@/components/GlassSurface";
 import { AmbientBackdrop, VerificationRing } from "@/components/MotionPrimitives";
@@ -22,6 +23,14 @@ const SCORE_RULES = [
 ];
 
 export default function ArenaPage() {
+  return (
+    <AuthGate>
+      <ArenaContent />
+    </AuthGate>
+  );
+}
+
+function ArenaContent() {
   const router = useRouter();
   const [topic, setTopic] = useState(PRESETS[0]);
   const [rounds, setRounds] = useState(1);

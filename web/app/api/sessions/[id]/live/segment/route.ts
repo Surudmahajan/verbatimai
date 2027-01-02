@@ -1,4 +1,4 @@
-import { HttpError, handler, json, readJson, requireKeys, requireSession, requireSessionOwner, str, type RouteCtx } from "@/lib/server/api";
+import { HttpError, enforceAndRecordUsage, handler, json, readJson, requireAuth, requireKeys, requireSession, requireSessionOwner, str, type RouteCtx } from "@/lib/server/api";
 import { background, getDeps } from "@/lib/server/deps";
 import { enforceRateLimit } from "@/lib/server/rateLimit";
 import { runLiveTextSegment } from "@/lib/server/run";
@@ -11,6 +11,7 @@ export const maxDuration = 300;
  * Starts the live session cleanly on the first segment without requiring server Whisper STT keys.
  */
 export const POST = handler(async (req: Request, { params }: RouteCtx) => {
+  const user = await requireAuth(req);
   const { id } = await params;
   const body = await readJson(req);
   const text = str(body, "text", { min: 5, max: 2000 });
@@ -23,7 +24,7 @@ export const POST = handler(async (req: Request, { params }: RouteCtx) => {
   requireKeys();
   const store = getDeps().store;
   let row = await requireSession(id);
-  requireSessionOwner(req, id);
+  requireSessionOwner(req, id, row, user);
   if (row.status === "created" && (await store.claimStart(id, "live"))) {
     await store.setSession(id, { source_type: "live" });
     await store.emit(id, "status", { status: "live" });
@@ -35,6 +36,7 @@ export const POST = handler(async (req: Request, { params }: RouteCtx) => {
   if (row.meta.live_finished) throw new HttpError(409, "live session already finished");
 
   await enforceRateLimit(req, "chunk", id);
+  await enforceAndRecordUsage(user, 10, 1);
   await store.livePending(id, 1);
   background(() => runLiveTextSegment(getDeps(), id, text, rawOffset, speaker));
   return json({ status: "live" }, 202);

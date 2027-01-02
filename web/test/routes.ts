@@ -1,5 +1,6 @@
 /** Call the Next.js route handlers directly, with fakes and collected background jobs. */
 import { setTestHooks } from "@/lib/server/deps";
+import { setFirebaseVerifierHook } from "@/lib/server/firebase";
 import * as arena from "@/app/api/arena/route";
 import * as health from "@/app/api/health/route";
 import * as sessions from "@/app/api/sessions/route";
@@ -28,11 +29,24 @@ export function fileForm(name: string, bytes: string, extra: Record<string, stri
 export class Client {
   pending: Promise<unknown>[] = [];
   cookieHeader = "";
+  authToken = "test-fb-user-1";
   constructor(readonly deps: TestDeps = fakeDeps()) {
     setTestHooks(deps, (p) => this.pending.push(p));
+    setFirebaseVerifierHook(async (token) => {
+      if (token === "invalid") throw new Error("INVALID");
+      const suffix = token.replace(/^test-fb-/, "") || "user-1";
+      return {
+        uid: `uid-${suffix}`,
+        email: `${suffix}@univo.test`,
+        emailVerified: true,
+        name: `User ${suffix}`,
+        provider: "google.com",
+      };
+    });
   }
   close() {
     setTestHooks(undefined);
+    setFirebaseVerifierHook(undefined);
   }
   private captureCookies(res: Response): Response {
     const setCookie = res.headers.get("set-cookie");
@@ -42,8 +56,12 @@ export class Client {
     }
     return res;
   }
-  private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-    return this.cookieHeader ? { cookie: this.cookieHeader, ...extra } : extra;
+  authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      authorization: `Bearer ${this.authToken}`,
+      ...(this.cookieHeader ? { cookie: this.cookieHeader } : {}),
+      ...extra,
+    };
   }
   health = () => health.GET();
   createSession = async (body: unknown = {}) =>

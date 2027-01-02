@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { AuthGate } from "@/components/AuthGate";
 import BorderGlow from "@/components/BorderGlow";
 import FlowingMenu, { type FlowingMenuItem } from "@/components/FlowingMenu";
 import GlassIcons, { type GlassIconItem } from "@/components/GlassIcons";
@@ -159,6 +160,14 @@ const GLASS_ITEMS: GlassIconItem[] = [
 ];
 
 export default function Home() {
+  return (
+    <AuthGate>
+      <HomeContent />
+    </AuthGate>
+  );
+}
+
+function HomeContent() {
   const router = useRouter();
   const [health, setHealth] = useState<Health | null>(null);
   const [healthErr, setHealthErr] = useState("");

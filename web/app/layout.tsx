@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type React from "react";
 import { IBM_Plex_Sans, Manrope, Plus_Jakarta_Sans, Source_Serif_4 } from "next/font/google";
+import { AuthProvider } from "@/components/AuthContext";
 import { AppMotionProvider, PageLiquidTransition } from "@/components/MotionPrimitives";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
@@ -30,11 +31,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     >
       <body className="min-h-full flex flex-col font-sans bg-paper text-ink overflow-x-hidden">
         <AppMotionProvider>
-          <SiteHeader />
-          <main className="flex-1">
-            <PageLiquidTransition>{children}</PageLiquidTransition>
-          </main>
-          <SiteFooter />
+          <AuthProvider>
+            <SiteHeader />
+            <main className="flex-1">
+              <PageLiquidTransition>{children}</PageLiquidTransition>
+            </main>
+            <SiteFooter />
+          </AuthProvider>
         </AppMotionProvider>
       </body>
     </html>

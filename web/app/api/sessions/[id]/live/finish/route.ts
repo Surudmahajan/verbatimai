@@ -1,4 +1,4 @@
-import { HttpError, handler, json, requireSession, requireSessionOwner, type RouteCtx } from "@/lib/server/api";
+import { HttpError, handler, json, requireAuth, requireSession, requireSessionOwner, type RouteCtx } from "@/lib/server/api";
 import { background, getDeps } from "@/lib/server/deps";
 import { finishLive } from "@/lib/server/run";
 
@@ -6,9 +6,10 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 export const POST = handler(async (req: Request, { params }: RouteCtx) => {
+  const user = await requireAuth(req);
   const { id } = await params;
   const row = await requireSession(id);
-  requireSessionOwner(req, id);
+  requireSessionOwner(req, id, row, user);
   if (row.status !== "live") throw new HttpError(409, "session is not live");
   if (!row.meta.live_finished) {
     await getDeps().store.setSession(id, { meta: { ...row.meta, live_finished: true } });
