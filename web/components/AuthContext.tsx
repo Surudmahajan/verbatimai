@@ -33,6 +33,8 @@ interface AuthContextValue {
   usage: VerbatimUsage | null;
   loading: boolean;
   configured: boolean;
+  desktopPort: string | null;
+  signInWithUnivoToken: (idToken: string) => Promise<void>;
   signInGoogle: () => Promise<void>;
   signInEmail: (email: string, password: string) => Promise<void>;
   signUpEmail: (name: string, email: string, password: string) => Promise<void>;
@@ -60,7 +62,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<VerbatimUser | null>(null);
   const [usage, setUsage] = useState<VerbatimUsage | null>(null);
   const [loading, setLoading] = useState(true);
+  const [desktopPort, setDesktopPort] = useState<string | null>(null);
   const configured = firebaseClientConfigured();
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const rawPort = params.get("desktop_port")?.trim() || "";
+    if (/^\d{4,5}$/.test(rawPort)) {
+      window.sessionStorage.setItem("verbatim_desktop_port", rawPort);
+      setDesktopPort(rawPort);
+      params.delete("desktop_port");
+      const nextQs = params.toString();
+      const nextUrl =
+        window.location.pathname + (nextQs ? `?${nextQs}` : "") + (window.location.hash || "");
+      window.history.replaceState(null, "", nextUrl);
+    } else {
+      const saved = window.sessionStorage.getItem("verbatim_desktop_port");
+      if (saved && /^\d{4,5}$/.test(saved)) setDesktopPort(saved);
+    }
+  }, []);
 
   const refreshSession = useCallback(async () => {
     try {
@@ -140,6 +161,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [refreshSession]);
 
+  const signInWithUnivoToken = useCallback(async (idToken: string) => {
+    const data = await exchangeToken("/auth/univo-session", idToken);
+    setUser(data.user);
+    setUsage(data.usage);
+  }, []);
+
   const signInGoogle = useCallback(async () => {
     const fbUser = await firebaseGoogleSignIn();
     const data = await exchangeToken("/auth/session", await fbUser.getIdToken());
@@ -179,6 +206,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         usage,
         loading,
         configured,
+        desktopPort,
+        signInWithUnivoToken,
         signInGoogle,
         signInEmail,
         signUpEmail,
