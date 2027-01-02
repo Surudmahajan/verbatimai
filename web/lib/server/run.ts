@@ -225,13 +225,20 @@ export function isNoise(text: string): boolean {
  * One short, complete audio file from a live recording. Chunks are transcribed and checked in the order they
  * arrive (one at a time, so segment order and speaker context hold). The caller has counted it as pending.
  */
-export async function runLiveChunk(deps: Deps, sessionId: string, filename: string, data: Uint8Array, offsetS: number): Promise<void> {
+export async function runLiveChunk(
+  deps: Deps,
+  sessionId: string,
+  filename: string,
+  data: Uint8Array,
+  offsetS: number,
+  language?: string,
+): Promise<void> {
   const r = new SessionRunner(deps, sessionId);
   try {
     await withLock(`live:${sessionId}`, async () => {
       let pieces;
       try {
-        pieces = await deps.speech.transcribe(filename, data);
+        pieces = await deps.speech.transcribe(filename, data, language ? { language } : undefined);
       } catch (exc) {
         console.error(`live chunk failed in session ${sessionId}`, exc);
         await deps.store.emit(sessionId, "segment_error", { segment_id: null, error: errText(exc) });

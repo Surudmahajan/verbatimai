@@ -36,5 +36,5 @@ export interface TranscriptPiece {
 }
 
 export interface SpeechClient {
-  transcribe(filename: string, data: Uint8Array): Promise<TranscriptPiece[]>;
+  transcribe(filename: string, data: Uint8Array, opts?: { language?: string }): Promise<TranscriptPiece[]>;
 }

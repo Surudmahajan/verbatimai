@@ -41,12 +41,14 @@ export const POST = handler(async (req: Request, { params }: RouteCtx) => {
   if (row.status !== "live") throw new HttpError(409, `session already ${row.status}`);
   if (row.meta.live_finished) throw new HttpError(409, "live session already finished");
   const [name, data] = await readAudio(form, "chunk.webm");
+  const rawLang = form.get("language");
+  const language = typeof rawLang === "string" ? rawLang.trim().slice(0, 16) : "";
   if (data.length) {
     // a silent or empty chunk is fine: nothing to check
     await enforceRateLimit(req, "chunk", id);
     await enforceAndRecordUsage(user, 10, 1);
     await store.livePending(id, 1);
-    background(() => runLiveChunk(getDeps(), id, name, data, offsetS));
+    background(() => runLiveChunk(getDeps(), id, name, data, offsetS, language || undefined));
   }
   return json({ status: "live" }, 202);
 });

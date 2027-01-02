@@ -89,6 +89,7 @@ export function LiveRecorder({
   const [levels, setLevels] = useState<number[]>(() => Array(BAR_COUNT).fill(0.12));
 
   const sessionIdRef = useRef<string | null>(id ?? null);
+  const speechModeRef = useRef<"browser" | "chunk">("browser");
   const stream = useRef<MediaStream | null>(null);
   const rec = useRef<MediaRecorder | null>(null);
   const speechRec = useRef<SpeechRecInstance | null>(null);
@@ -220,6 +221,26 @@ export function LiveRecorder({
     }
   }
 
+  function switchToChunkFallback() {
+    if (stopping.current || speechModeRef.current === "chunk" || !speechReady) return;
+    speechModeRef.current = "chunk";
+    if (textFlushTimer.current) {
+      clearTimeout(textFlushTimer.current);
+      textFlushTimer.current = null;
+    }
+    if (continuousFlushTimer.current) {
+      clearInterval(continuousFlushTimer.current);
+      continuousFlushTimer.current = null;
+    }
+    try {
+      speechRec.current?.stop();
+    } catch {
+      // ignore
+    }
+    speechRec.current = null;
+    recordAudioChunk();
+  }
+
   function startSpeechCaptions(useBrowserAsCheckEngine: boolean) {
     const Ctor = getSpeechRecCtor();
     if (!Ctor) return false;
@@ -235,7 +256,7 @@ export function LiveRecorder({
           const txt = res[0]?.transcript?.trim() ?? "";
           if (!txt) continue;
           if (res.isFinal) {
-            if (useBrowserAsCheckEngine) {
+            if (useBrowserAsCheckEngine && speechModeRef.current === "browser") {
               textBuffer.current.push(txt);
               flushTextBuffer(false);
             } else {
@@ -251,10 +272,16 @@ export function LiveRecorder({
       sr.onerror = (ev) => {
         if (ev.error === "not-allowed") {
           setError("Speech recognition permission was denied by the browser.");
+        } else if (
+          speechReady &&
+          speechModeRef.current === "browser" &&
+          (ev.error === "network" || ev.error === "service-not-allowed" || ev.error === "language-not-supported")
+        ) {
+          switchToChunkFallback();
         }
       };
       sr.onend = () => {
-        if (!stopping.current) {
+        if (!stopping.current && speechModeRef.current === "browser") {
           try {
             sr.start();
           } catch {
@@ -284,7 +311,7 @@ export function LiveRecorder({
       if (blob.size > 0) {
         const ext = (r.mimeType || "audio/webm").includes("mp4") ? "m4a" : r.mimeType.includes("ogg") ? "ogg" : "webm";
         const p = api
-          .sendLiveChunk(sid, blob, `chunk-${started}.${ext}`, started)
+          .sendLiveChunk(sid, blob, `chunk-${started}.${ext}`, started, speechLang)
           .then(() => setSent((n) => n + 1))
           .catch((e: Error) => setError(e.message));
         pending.current.push(p);
@@ -297,7 +324,10 @@ export function LiveRecorder({
   }
 
   async function start() {
-    if (disabled || state === "starting" || state === "listening") return;
+    if (disabled || state === "starting" || state === "listening" || state === "finishing") return;
+    if (state === "done" && onStartSession) {
+      sessionIdRef.current = null;
+    }
     setError("");
     setInterim("");
     setLastSentText("");
@@ -343,30 +373,35 @@ export function LiveRecorder({
     clock.current = setInterval(() => setSeconds((n) => n + 1), 1000);
     startMeter(stream.current);
 
-    // Run audio chunk upload if Whisper STT is active; always run SpeechRecognition for instant captions / browser-STT fallback
-    startSpeechCaptions(!speechReady);
-    if (!speechReady) {
-      continuousFlushTimer.current = setInterval(() => {
-        if (stopping.current) return;
-        if (textBuffer.current.length > 0) {
-          flushTextBuffer(true);
-          return;
-        }
-        // If user keeps speaking continuously without pausing, cycle SpeechRecognition once a substantial phrase builds up.
-        if (
-          Date.now() - lastSegmentAt.current >= CONTINUOUS_FLUSH_MS &&
-          latestInterimRef.current.trim().length >= 26
-        ) {
-          lastSegmentAt.current = Date.now();
-          try {
-            speechRec.current?.stop();
-          } catch {
-            // ignore; onend restarts listening
+    // Prefer complete spoken phrases from browser SpeechRecognition when available; use Whisper chunks as fallback.
+    if (hasBrowserSpeech) {
+      speechModeRef.current = "browser";
+      const startedSr = startSpeechCaptions(true);
+      if (startedSr) {
+        continuousFlushTimer.current = setInterval(() => {
+          if (stopping.current || speechModeRef.current !== "browser") return;
+          if (textBuffer.current.length > 0) {
+            flushTextBuffer(true);
+            return;
           }
-        }
-      }, 2500);
-    }
-    if (speechReady) {
+          if (
+            Date.now() - lastSegmentAt.current >= CONTINUOUS_FLUSH_MS &&
+            latestInterimRef.current.trim().length >= 20
+          ) {
+            lastSegmentAt.current = Date.now();
+            try {
+              speechRec.current?.stop();
+            } catch {
+              // ignore; onend restarts listening
+            }
+          }
+        }, 2000);
+      } else if (speechReady) {
+        speechModeRef.current = "chunk";
+        recordAudioChunk();
+      }
+    } else {
+      speechModeRef.current = "chunk";
       recordAudioChunk();
     }
   }
@@ -385,7 +420,7 @@ export function LiveRecorder({
       // ignore
     }
     speechRec.current = null;
-    if (!speechReady) {
+    if (speechModeRef.current === "browser") {
       if (interim.trim()) textBuffer.current.push(interim.trim());
       flushTextBuffer(true);
     }
@@ -443,7 +478,7 @@ export function LiveRecorder({
           {listening && <span className="absolute -inset-1.5 rounded-full bg-bad/25 animate-ping" aria-hidden />}
           <button
             type="button"
-            onClick={listening ? stop : state === "done" ? reset : start}
+            onClick={listening ? stop : start}
             disabled={disabled || finishing || state === "starting"}
             className={`relative size-14 shrink-0 rounded-full grid place-items-center transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed ${
               listening
@@ -499,9 +534,11 @@ export function LiveRecorder({
           </div>
           <p className="mt-0.5 text-soft">
             {state === "idle" &&
-              (speechReady
-                ? `Speak naturally — every ${CHUNK_SECONDS}s is transcribed and its factual claims are checked live.`
-                : "Speak naturally — phrases flush every ~8s and factual claims verify live below.")}
+              (getSpeechRecCtor()
+                ? "Speak naturally — phrases flush automatically every few seconds and factual claims verify live below."
+                : speechReady
+                  ? `Speak naturally — every ${CHUNK_SECONDS}s is transcribed and its factual claims are checked live.`
+                  : "Speak naturally — phrases flush every ~8s and factual claims verify live below.")}
             {listening && `${sent} ${sent === 1 ? "segment" : "segments"} sent · Claims verify below as you keep talking.`}
             {finishing && "Checking the final spoken claims…"}
             {state === "done" && "All captured claims are checked below. Click the mic anytime to start another live check."}

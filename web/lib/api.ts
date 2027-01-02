@@ -42,10 +42,11 @@ export const api = {
     form.append("file", file, filename);
     return call(`/sessions/${id}/audio`, { method: "POST", body: form });
   },
-  sendLiveChunk: (id: string, chunk: Blob, filename: string, offsetS: number) => {
+  sendLiveChunk: (id: string, chunk: Blob, filename: string, offsetS: number, language?: string) => {
     const form = new FormData();
     form.append("file", chunk, filename);
     form.append("offset_s", String(offsetS));
+    if (language) form.append("language", language);
     return call(`/sessions/${id}/live/chunk`, { method: "POST", body: form });
   },
   sendLiveSegment: (id: string, text: string, offsetS = 0, speaker?: string) =>

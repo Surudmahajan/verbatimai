@@ -9,18 +9,34 @@ export class SpeechNotConfigured extends Error {
   override name = "SpeechNotConfigured";
 }
 
+function mimeFor(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".mp3") || lower.endsWith(".mpeg") || lower.endsWith(".mpga")) return "audio/mpeg";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) return "audio/mp4";
+  if (lower.endsWith(".ogg")) return "audio/ogg";
+  if (lower.endsWith(".flac")) return "audio/flac";
+  return "audio/webm";
+}
+
 export class WhisperClient implements SpeechClient {
   private baseUrl: string;
   constructor(baseUrl: string, private apiKey: string, readonly model: string) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
-  async transcribe(filename: string, data: Uint8Array): Promise<TranscriptPiece[]> {
+  async transcribe(filename: string, data: Uint8Array, opts?: { language?: string }): Promise<TranscriptPiece[]> {
     const form = new FormData();
-    form.append("file", new Blob([data as BlobPart]), filename);
+    form.append("file", new Blob([data as BlobPart], { type: mimeFor(filename) }), filename);
     form.append("model", this.model);
     form.append("response_format", "verbose_json");
     form.append("temperature", "0");
+    if (opts?.language) {
+      const langCode = opts.language.split("-")[0]?.trim().toLowerCase();
+      if (langCode && /^[a-z]{2,3}$/.test(langCode)) {
+        form.append("language", langCode);
+      }
+    }
     const resp = await requestWithRetry(`${this.baseUrl}/audio/transcriptions`, {
       method: "POST", headers: { Authorization: `Bearer ${this.apiKey}` }, body: form,
     }, { service: "Speech-to-text", timeoutMs: 120_000 });
