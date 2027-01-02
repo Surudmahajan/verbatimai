@@ -1,12 +1,13 @@
+param([switch]$SkipDesktopBuild)
 # Build Windows Setup Installer (VerbatimSetup.exe) via Inno Setup 6
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
 $ExePath = Join-Path $RepoRoot "dist\Verbatim\Verbatim.exe"
-if (-not (Test-Path $ExePath)) {
-    Write-Host "Verbatim.exe not found yet; running build_desktop.ps1 first..."
-    & powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\build_desktop.ps1"
+if (-not $SkipDesktopBuild -or -not (Test-Path $ExePath)) {
+    Write-Host "Building standalone Verbatim desktop bundle via build_desktop.ps1..."
+    & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\build_desktop.ps1"
 }
 
 $IsccCandidates = @(
